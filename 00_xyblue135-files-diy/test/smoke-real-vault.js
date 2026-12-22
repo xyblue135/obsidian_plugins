@@ -54,7 +54,7 @@ function ok(name, cond, detail) {
     plugin.saveData = async () => { };
 
     let err = null;
-    try { await plugin.onload(); } catch (e) { err = e; }
+    try { await plugin.onload(); await plugin.metaReady; } catch (e) { err = e; }
     ok("onload 不抛错", !err, err ? (err && err.message) : "");
 
     if (err) { console.log("\n通过 " + pass + " / " + (pass + fail)); process.exit(1); }

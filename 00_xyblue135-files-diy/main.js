@@ -5,7 +5,7 @@
  *       - 输入 fzdl 就能找到「反向代理负载均衡」（标题逐字转拼音首字母后做子序列匹配）
  *       - 空格分词 AND；/分类 过滤目录；#标签 过滤标签；@状态 过滤 done/undone/open/unopen
  *       - ↑↓ 选择，Enter 当前标签打开，Ctrl+Enter 新标签，Shift+Enter 分屏，Alt+C 复制路径
- *       索引走 Obsidian 的 metadataCache（内存），首次打开面板时惰性构建，不拖慢启动。
+ *       元数据读自每篇的 files/metadata.json（2026-12-22 起文章 md 无 frontmatter），索引首次打开面板时惰性构建。
  *       拼音表由 lib/pinyin.js 提供（GB2312 一级字库 + 库内实际用字，pypinyin 数据生成）。
  */
 "use strict";
@@ -57,7 +57,7 @@ const DEFAULT_SETTINGS = {
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
     /* 最近在面板里点开过的笔记：[{path, t}]，最新的在前，最多 40 条。
-     * 只是本地面板的使用记录（存在 data.json），不写进笔记、不进 frontmatter。 */
+     * 只是本地面板的使用记录（存在 data.json），不写进笔记、不进 metadata.json。 */
     recentNotes: [],
 
     /* ---- Token 统计（2026-12-09 由 char-count-updater 并入） ----
@@ -204,7 +204,7 @@ const DONE_KEYS = ["done", "undone"];
 const VIS_KEYS = ["open", "unopen"];
 const STATUS_KEYS = DONE_KEYS.concat(VIS_KEYS);   // 兼容旧引用
 const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unopen: "私密" };
-/* 时效三档：2026-12-08 起 frontmatter 里就是纯文本，不再带灯 */
+/* 时效三档：2026-12-08 起元数据里就是纯文本，不再带灯 */
 const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
 
 /* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
@@ -221,7 +221,7 @@ const PRESET_GROUPS = [
         label: "文章结构判断",
         items: [
             { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
-            { label: "键名错误", token: "@未知键", hint: "frontmatter 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
+            { label: "键名错误", token: "@未知键", hint: "files/metadata.json 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
             { label: "内容校验", token: "@格式", hint: "元数据内容正则校验：14 键里有值不合规（纯本地正则，不调用 AI）" },
             { label: "名字格式", token: "@名字", hint: "md 文件名 / 所在目录名不合规：含空格、# % [ ] | ^ 等保留字符、以 . 开头/结尾、过长（>60 字）。只管结构，不改名" },
             { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
@@ -243,7 +243,7 @@ const PRESETS = PRESET_GROUPS.reduce((all, g) => all.concat(g.items), []);
 /* 按钮之间不再按「槽位」替换（见 applyPreset：点一下就把所有 @ 换掉），
  * 所以这里不需要 SLOT_PATTERNS —— 手打的多个 @ 一律 AND，交给用户自己决定。 */
 
-/* frontmatter 的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
+/* 元数据里的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
 function parseStamp(v) {
     const s = String(v == null ? "" : v).trim();
     if (!/^\d{14,17}$/.test(s)) return 0;
@@ -287,7 +287,7 @@ function numOf(v) {
  * 库里的结构是「分类/文章名/文章名.md」，所以新笔记不能直接落在分类目录下，
  * 得自带一层同名目录，否则树里它会和别的笔记挤在同一层、压平规则也认不出来。 */
 
-/* frontmatter 时间戳：17 位 yyyyMMddHHmmssSSS（和库内 created / updated 同格式） */
+/* 时间戳：17 位 yyyyMMddHHmmssSSS（和库内 created / updated 同格式） */
 function stamp17(d) {
     const t = d || new Date();
     const p = (n, w) => String(n).padStart(w || 2, "0");
@@ -312,12 +312,60 @@ function newNotePath(folder, name) {
     return (f ? f + "/" : "") + n + "/" + n + ".md";
 }
 
-/* 新建笔记的 frontmatter 模板：14 键。
- * 2026-12-09 起模板由 files-diy 自己维护（原 docs-template / metadata-ai 的「模板补全」职责）：
- * 4 个工作流键 + 10 个 AI 键。AI 键一律留空（YAML null），等 AI 生成逐个填；
- * 空值写成「键:」而不是「键: []」——空数组在 Obsidian 属性面板里显示成空白行、
- * List 编辑器里还容易点出多余项，标量空值最省事。
- * 不再写 created：库里时间口径统一用 updated（17 位时间戳），多一个 created 只会两边打架。 */
+/* ---------------- 元数据存放位置（2026-12-22 起） ----------------
+ * 文章 md 里不再有任何 frontmatter（键位）；每篇的全部元数据固定写在
+ * 同目录的 files/metadata.json 里。键名与原来的 14 键完全一致，只是容器从 YAML 换成 JSON。
+ * metaPathFor: 「…/文章名/文章名.md」→「…/文章名/files/metadata.json」。 */
+const META_DIR = "files";
+const META_FILE = "metadata.json";
+
+function metaPathFor(notePath) {
+    const s = String(notePath == null ? "" : notePath).replace(/\\/g, "/");
+    const cut = s.lastIndexOf("/");
+    const dir = cut >= 0 ? s.slice(0, cut) : "";
+    return (dir ? dir + "/" : "") + META_DIR + "/" + META_FILE;
+}
+
+/* 读一篇笔记的 files/metadata.json：没有 / 坏了都返回 null（调用方退回空对象）。
+ * 优先走 vault.adapter.read（任意文件都能读），没有再试 vault.read(TFile)。 */
+async function readMetadataFile(vault, notePath) {
+    if (!vault) return null;
+    const p = metaPathFor(notePath);
+    try {
+        let raw = null;
+        if (vault.adapter && typeof vault.adapter.read === "function") raw = await vault.adapter.read(p);
+        if (raw == null && typeof vault.getAbstractFileByPath === "function" && typeof vault.read === "function") {
+            const f = vault.getAbstractFileByPath(p);
+            if (f) raw = await vault.read(f);
+        }
+        if (raw == null) return null;
+        const data = JSON.parse(String(raw));
+        return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/* 写 files/metadata.json。键的顺序按对象里现有顺序走，2 空格缩进 + 末尾换行。 */
+async function writeMetadataFile(vault, notePath, data) {
+    if (!vault) return false;
+    const p = metaPathFor(notePath);
+    const text = JSON.stringify(data, null, 2) + "\n";
+    if (vault.adapter && typeof vault.adapter.write === "function") {
+        await vault.adapter.write(p, text);
+        return true;
+    }
+    if (typeof vault.getAbstractFileByPath === "function" && typeof vault.modify === "function") {
+        const f = vault.getAbstractFileByPath(p);
+        if (f) { await vault.modify(f, text); return true; }
+    }
+    return false;
+}
+
+/* 元数据模板：14 键，写进 同目录/files/metadata.json（2026-12-22 起文章 md 不再带 frontmatter）。
+ * 4 个工作流键 + 10 个 AI 键。AI 键一律 null，等 AI 生成逐个填；
+ * 不再写 created：库里时间口径统一用 updated（17 位时间戳），多一个 created 只会两边打架。
+ * NOTE_TEMPLATE_KEYS 保留成文本形态，只是给设置页展示模板用。 */
 const NOTE_TEMPLATE_KEYS = [
     "status: undone",
     "visibility: unopen",
@@ -335,41 +383,100 @@ const NOTE_TEMPLATE_KEYS = [
     "AI_qa:",
 ];
 
-/* 换行用 CRLF —— 库里正文都是 CRLF，混进 LF 会让 diff 整篇变动。
- * 正文留空：不写「# 笔记名」。笔记名已经是文件名，正文再顶一个 H1 等于重复一行，
- * 而且用户自己排标题时还得先删掉它。 */
+/* 模板对象（落盘成 JSON 用），键顺序与 NOTE_TEMPLATE_KEYS 一致 */
+function newNoteMetadata(now) {
+    return {
+        status: "undone",
+        visibility: "unopen",
+        updated: stamp17(now),
+        token_count: 0,
+        AI_last_verified: null,
+        AI_title: null,
+        AI_tags: null,
+        AI_freshness: null,
+        AI_technical_depth: null,
+        AI_freshness_note: null,
+        AI_summary_short: null,
+        AI_summary_long: null,
+        AI_take: null,
+        AI_qa: null,
+    };
+}
+
+/* 新建笔记正文留空：不写 frontmatter（元数据在 files/metadata.json），
+ * 也不写「# 笔记名」—— 笔记名已经是文件名，正文再顶一个 H1 等于重复一行。 */
 function newNoteContent(name, now) {
-    const s = stamp17(now);
-    const lines = NOTE_TEMPLATE_KEYS.map((l) => l.replace("{{timestamp}}", s));
-    return ["---"].concat(lines, ["---", ""]).join("\r\n");
+    return "";
+}
+
+/* 极简 frontmatter 解析（只服务于「导入现成 md」）：
+ * 支持「键: 标量」「键: | / > 多行块」「键: + 缩进列表项」。不追求完整 YAML ——
+ * 插件自己存元数据用的是 JSON，这只是在帮外来 md 把开头的键收进 metadata.json。 */
+function parseMetaBlock(head) {
+    const out = {};
+    const lines = String(head == null ? "" : head).split(/\r?\n/);
+    const scalar = (s) => {
+        let v = String(s == null ? "" : s).trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+            v = v.slice(1, -1);
+        }
+        if (v === "[]") return [];
+        if (v === "" || v === "~" || v === "null") return null;
+        return v;
+    };
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim() || /^\s*#/.test(line)) { i++; continue; }
+        const km = /^([A-Za-z0-9_\u4e00-\u9fa5-]+)\s*:(.*)$/.exec(line);
+        if (!km) { i++; continue; }
+        const key = km[1], rest = km[2];
+        i++;
+        if (/^\s*[|>][+-]?\s*$/.test(rest)) {
+            const buf = [];
+            while (i < lines.length && (lines[i] === "" || /^\s/.test(lines[i]))) { buf.push(lines[i]); i++; }
+            const indent = buf.reduce((min, l) => (l.trim() ? Math.min(min, l.match(/^\s*/)[0].length) : min), 99);
+            let text = buf.map((l) => l.slice(Math.min(indent, l.length))).join("\n");
+            if (/^\s*>/.test(rest)) text = text.replace(/\n+/g, " ");
+            out[key] = text.replace(/\s+$/, "").replace(/^\n+/, "");
+            continue;
+        }
+        if (!rest.trim()) {
+            const arr = [];
+            let j = i;
+            while (j < lines.length && /^\s*-\s+/.test(lines[j])) { arr.push(scalar(lines[j].replace(/^\s*-\s+/, ""))); j++; }
+            if (arr.length) { out[key] = arr; i = j; continue; }
+            out[key] = null;          // 「键:」= 空值
+            continue;
+        }
+        out[key] = scalar(rest);
+    }
+    return out;
 }
 
 /* 用现成的 md 建笔记（「让 AI 建议目录」里选了附件时走这条）。
- * 规则：**已有的 frontmatter 一行不动**，只把缺的 14 键补在后面 ——
- * 文章可能是别的 AI 生成、带着自己的元数据，重排会白白毁掉它们。
- * token_count 按正文现算，不写死 0。 */
+ * 2026-12-22 起文章不留 frontmatter：外来 md 开头的 --- 块解析出来并进 metadata.json
+ * （缺的键用模板补，已有的键原样保留），正文只留正文。token_count 按正文现算。
+ * 返回 { content, metadata }；正文为空时退回纯模板。 */
 function buildImportedNote(raw, name, now, tokenOpts) {
     const src = String(raw == null ? "" : raw).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    const meta = newNoteMetadata(now);
     const m = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(src);
-    const head = m ? m[1] : "";
-    const body = (m ? src.slice(m[0].length) : src).replace(/^\n+/, "");
-    if (!String(body).trim()) return newNoteContent(name, now);
-    const have = new Set();
-    for (const line of head.split("\n")) {
-        const k = /^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:/.exec(line);
-        if (k) have.add(k[1]);
+    let body = src;
+    if (m) {
+        const parsed = parseMetaBlock(m[1]);
+        for (const k of Object.keys(parsed)) meta[k] = parsed[k];
+        body = src.slice(m[0].length);
     }
-    const s = stamp17(now);
+    body = body.replace(/^\n+/, "");
+    if (!String(body).trim()) {
+        return { content: "", metadata: newNoteMetadata(now) };
+    }
     const tokens = estimateTokens(analyzeBody(body), tokenOpts || { unified: 0.55 });
-    const add = [];
-    for (const tpl of NOTE_TEMPLATE_KEYS) {
-        const key = /^([A-Za-z_][A-Za-z0-9_-]*)/.exec(tpl)[1];
-        if (have.has(key)) continue;
-        if (key === "token_count") add.push("token_count: " + tokens);
-        else add.push(tpl.replace("{{timestamp}}", s));
+    if (meta.token_count == null || meta.token_count === "" || Number(meta.token_count) === 0) {
+        meta.token_count = tokens;
     }
-    const merged = [head, add.join("\n")].filter((x) => String(x).trim()).join("\n");
-    return ["---", merged, "---", "", body.replace(/\n+$/, ""), ""].join("\n").replace(/\n/g, "\r\n");
+    return { content: body.replace(/\n+$/, ""), metadata: meta };
 }
 
 /* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
@@ -411,7 +518,7 @@ function missingMeta(item) {
  * 超长单独一档（warn），因为「摘要写了 135 字」不等于「格式坏了」，
  * 混在一起会让用户以为数据大面积出错。 */
 
-/* 14 键：4 个工作流键 + 10 个 AI 键，顺序与新建笔记模板一致 */
+/* 14 键（2026-12-22 起存于 files/metadata.json）：4 个工作流键 + 10 个 AI 键，顺序与新建笔记模板一致 */
 const FORMAT_KEYS = [
     "status", "visibility", "updated", "token_count",
     "AI_last_verified", "AI_title", "AI_tags", "AI_freshness", "AI_technical_depth",
@@ -526,7 +633,7 @@ function editDistance(a, b, cap) {
     return prev[m];
 }
 
-/* 反向扫描 frontmatter：插件不认识的键。
+/* 反向扫描元数据对象：插件不认识的键。
  * 为什么必须有这个：正向只校验 14 个键，把 status 写成 statu 时，
  * 报告只会说「缺键 status」，永远不会告诉你多出来一个 statu；
  * 更糟的是「status: done + statu: undone」这种，正向检查完全通过，错误静默留着。
@@ -555,7 +662,7 @@ function unknownKeys(fm) {
     return out;
 }
 
-/* frontmatter 对象 -> { missing, empty, fail, warn, unknown } */
+/* 元数据对象 -> { missing, empty, fail, warn, unknown } */
 function formatIssues(fm) {
     const src = fm || {};
     const out = { missing: [], empty: [], fail: [], warn: [], unknown: unknownKeys(src) };
@@ -647,7 +754,7 @@ function pathNameIssues(rel, roots) {
 
 /* ---------------- Token 统计（原 char-count-updater 并入） ----------------
  * 口径与原插件逐字一致，避免存量值跳变：
- *   正文 = 去掉 frontmatter 后 replace(/\r\n/g, "\n")，再逐码点数字符；
+ *   正文 = 去掉 frontmatter（2026-12-22 起 md 本就没有了，坏数据兜底）后 replace(/\r\n/g, "\n")，再逐码点数字符；
  *   统一倍率 = 字符数 × 0.55；中英分拆 = 汉字 × 0.5 + 其余 × 0.25。 */
 
 function isHanCodePoint(cp) {
@@ -659,7 +766,7 @@ function isHanCodePoint(cp) {
         (cp >= 0x30000 && cp <= 0x323af);
 }
 
-/* 拆出 frontmatter 与正文（正文按原插件口径把 CRLF 折成 LF） */
+/* 拆出（旧格式残留的）frontmatter 与正文（正文按原插件口径把 CRLF 折成 LF） */
 function splitFrontmatter(content) {
     const text = String(content == null ? "" : content);
     const bom = text.charCodeAt(0) === 0xfeff ? 1 : 0;
@@ -730,7 +837,10 @@ class FilesDiyIndex {
         for (const file of files) {
             if (!pathInWhitelist(file.path, roots)) continue;
             const rel = file.path;
-            const fm = (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
+            /* 元数据来源：优先 files/metadata.json（2026-12-22 起）；文件不在时退回旧 frontmatter，
+             * 这样还没迁的文章 / 别的工具刚建出来的笔记也还能被认出来（只读，不写回 md）。 */
+            const fm = this.plugin.metaOf(file)
+                || (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
             const name = file.basename;
             const { py, index } = buildPy(name);
             /* AI_title 2026-12-09 起是「《A》《B》《C》」单字符串（书名号自然分隔），
@@ -847,7 +957,7 @@ class FilesDiyIndex {
      *   @空 @短                    空壳（<50 字，新建后没动过的壳）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
      *   @名字 @文件名 @badname       md 文件名 / 所在目录名不合规（空格、保留字符、过长）
-     *   @未知键 @键名错误            frontmatter 里有插件不认的键（拼错、外来模板）
+     *   @未知键 @键名错误            files/metadata.json 里有插件不认的键（拼错、外来模板）
      *   @最近                      面板里最近点开过的（本地记录，最多 40 篇，按打开时间倒序）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
      *
@@ -1639,9 +1749,9 @@ class FinderPanel {
         }
     }
 
-    /* 真正落盘：目录不存在就逐层建，然后写正文 + 空的 files/。
-     * content 省略时用 14 键模板（右键新建）；给了就用它（导入现成 md）。 */
-    async createNoteAt(folder, rawName, content) {
+    /* 真正落盘：目录不存在就逐层建，然后写空正文（或导入的正文）+ files/ + files/metadata.json。
+     * content 省略 = 新建（正文留空）；meta 省略 = 14 键模板。 */
+    async createNoteAt(folder, rawName, content, meta) {
         const name = sanitizeNoteName(rawName);
         if (!name) throw new Error("笔记名是空的");
         const vault = this.app.vault;
@@ -1652,10 +1762,20 @@ class FinderPanel {
         const dir = path.slice(0, path.lastIndexOf("/"));
         if (dir) await this.ensureFolder(dir);
         /* 每篇自带 `files/`：同名目录下必有一个，空着也建（附件 + metadata.json 都放这里）。
-         * 配合 Obsidian 原生附件目录 ./files，粘贴时就地落位，不依赖任何附件插件；
-         * 粘贴图片/附件时目录已经是现成的。 */
+         * 配合 Obsidian 原生附件目录 ./files，粘贴时就地落位，不依赖任何附件插件。 */
         await this.ensureFolder(dir ? dir + "/files" : "files");
         const file = await vault.create(path, content || newNoteContent(name, new Date()));
+        /* 元数据不再写进 md：落在 files/metadata.json。先记进内存表，
+         * 面板下一次重绘立刻就能看到状态 / 时效，不用等异步重读。 */
+        const metadata = meta && typeof meta === "object" ? meta : newNoteMetadata(new Date());
+        if (!this.metaStore) this.metaStore = new Map();
+        this.metaStore.set(path, metadata);
+        try {
+            await writeMetadataFile(vault, path, metadata);
+        } catch (e) {
+            console.warn("[files-diy] 写 metadata.json 失败", path, e);
+            new obsidian_1.Notice("元数据写入失败：" + (e && e.message ? e.message : e));
+        }
         this.index.markDirty();
         this.render();
         new obsidian_1.Notice("已创建 " + path);
@@ -1730,7 +1850,7 @@ class FinderPanel {
                 this.recentLabel(),
                 "@最近",
                 "在面板里最近点开过的笔记，最多 " + RECENT_MAX + " 篇，按打开时间倒序\n"
-                + "只是本地使用记录（data.json），不写进笔记、不改 frontmatter"
+                + "只是本地使用记录（data.json），不写进笔记、不改 metadata.json"
             );
         }
         this.syncPresets();
@@ -2278,7 +2398,7 @@ class FinderPanel {
             }
         }
         /* 私密 = 整行压到 30% 透明度（CSS 里 .qf-note.is-private）。
-         * 行样式只由笔记自身的 frontmatter 决定，筛不筛选都一样：
+         * 行样式只由笔记自身的元数据（files/metadata.json）决定，筛不筛选都一样：
          * 按「私密」按钮前后是同一批行，样式不能因为条件变了就翻脸。 */
         if (item.visibility === "unopen") row.addClass("is-private");
         if (item.status === "undone") row.addClass("is-undone");
@@ -2568,8 +2688,8 @@ class FinderPanel {
         menu.showAtMouseEvent(e);
     }
 
-    /* 复制整篇 / 只复制正文。含元数据 = 文件原文（frontmatter + 正文）；
-     * 不含 = 去掉 frontmatter 的正文。两种都把 CRLF 归一成 LF：
+    /* 复制整篇 / 只复制正文。含元数据 = files/metadata.json 的 JSON 代码块 + 正文；
+     * 不含 = 只有正文。两种都把 CRLF 归一成 LF：
      * 粘到网页输入框里带 \r 只会多出看不见的空行。 */
     copyArticle(item, withMeta) {
         const file = item && item.file;
@@ -2581,8 +2701,14 @@ class FinderPanel {
         const name = item.name;
         Promise.resolve(vault.read(file)).then((text) => {
             const raw = String(text == null ? "" : text);
-            const out = (withMeta ? raw : splitFrontmatter(raw).body)
-                .replace(/\r\n?/g, "\n").trim();
+            const body = splitFrontmatter(raw).body.replace(/\r\n?/g, "\n").trim();
+            const meta = this.plugin && this.plugin.metaOf ? this.plugin.metaOf(file) : null;
+            let out;
+            if (withMeta && meta) {
+                out = ("```json\n" + JSON.stringify(meta, null, 2) + "\n```\n\n" + body).trim();
+            } else {
+                out = (withMeta ? raw : body).replace(/\r\n?/g, "\n").trim();
+            }
             if (!out) {
                 new obsidian_1.Notice(withMeta ? "这篇是空的" : "这篇只有元数据，没有正文");
                 return;
@@ -3065,10 +3191,10 @@ class AiSuggestModal extends obsidian_1.Modal {
         }
         if (this.openBtn) { this.openBtn.disabled = true; this.openBtn.setText("创建中…"); }
         try {
-            const content = this.article
+            const built = this.article
                 ? buildImportedNote(this.article.text, name, new Date(), this.panel.plugin.tokenOpts())
-                : undefined;
-            await this.panel.createNoteAt(s.path, name, content);
+                : null;
+            await this.panel.createNoteAt(s.path, name, built ? built.content : undefined, built ? built.metadata : undefined);
             this.close();
         } catch (e) {
             const msg = e && e.message ? e.message : String(e);
@@ -3405,7 +3531,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "元数据（模板 / 格式校验）" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "新建笔记按 14 键模板写 frontmatter：status / visibility / updated / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
+            "新建笔记按 14 键模板写 files/metadata.json：status / visibility / updated / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
             "格式校验（原「元数据管理」插件的格式巡检）和 token 统计（原 Token 统计插件）都已并入本插件，那两个可以停用。"
         );
 
@@ -3427,7 +3553,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("自动更新 token_count")
-            .setDesc("编辑白名单内的笔记后，按正文重新估算 token_count 并写回 frontmatter（只写已存在的键，不新建字段）。")
+            .setDesc("编辑白名单内的笔记后，按正文重新估算 token_count 并写回 files/metadata.json（只写已存在的键，不新建字段）。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.tokenCountEnabled)
                 .onChange(async (v) => {
@@ -3487,7 +3613,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示 AI_title")
-            .setDesc("frontmatter 里的 AI_title。《A》《B》《C》这种多标题写法会把**每个都列出来**（用 · 分隔）；" +
+            .setDesc("files/metadata.json 里的 AI_title。《A》《B》《C》这种多标题写法会把**每个都列出来**（用 · 分隔）；" +
                 "和笔记名完全一样的那个自动跳过，不占地方。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showAiTitle)
@@ -3499,7 +3625,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示 AI_tags")
-            .setDesc("frontmatter 里的 AI_tags，最多显示 2 个（写成 #标签）；完整列表在悬停提示里。")
+            .setDesc("files/metadata.json 里的 AI_tags，最多显示 2 个（写成 #标签）；完整列表在悬停提示里。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showAiTags)
                 .onChange(async (v) => {
@@ -3510,7 +3636,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示更新时间")
-            .setDesc("frontmatter 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。" +
+            .setDesc("files/metadata.json 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。" +
                 "和其他两项一样只在第二行出现。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showUpdated)
@@ -3562,6 +3688,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this._tokenTimers = new Map();
         this._selfWrites = new Map();
         this._tokenBusy = false;
+        /* 元数据（files/metadata.json）内存表：note.path -> 对象。
+         * Obsidian 的 metadataCache 只认 md 的 frontmatter，不再管用了，得自己读； */
+        this.metaStore = new Map();
+        this.metaLoaded = false;
+        this._metaTimer = 0;
+        this.metaReady = this.loadAllMetadata().catch((e) => { console.warn("[files-diy] 加载元数据失败", e); });
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
 
@@ -3618,7 +3750,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             ribbonEl.addClass("xyblue135-ribbon", "xyblue135-ai");
         }
 
-        // 文件 / frontmatter 变化 -> 防抖刷新面板
+        // 文件 / 元数据变化 -> 防抖刷新面板
         const dirty = () => {
             this.index.markDirty();
             this.scheduleRefresh();
@@ -3628,6 +3760,17 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.registerEvent(this.app.vault.on("rename", dirty));
         this.registerEvent(this.app.vault.on("modify", dirty));
         this.registerEvent(this.app.metadataCache.on("changed", dirty));
+
+        /* files/metadata.json 变了（改状态、AI 生成完字段、外部同步）-> 重读元数据再刷新。
+         * metadata.json 不是 md，metadataCache 不管它，只能靠 vault 文件事件。 */
+        const META_TAIL = "/" + META_DIR + "/" + META_FILE;
+        const onMetaTouch = (file) => {
+            const p = (file && file.path) || "";
+            if (p.slice(-META_TAIL.length) === META_TAIL) this.scheduleMetaReload();
+        };
+        this.registerEvent(this.app.vault.on("modify", onMetaTouch));
+        this.registerEvent(this.app.vault.on("create", onMetaTouch));
+        this.registerEvent(this.app.vault.on("delete", onMetaTouch));
 
         /* Token 统计：只在「自己的白名单笔记被改」时重算，并且跳过插件自己写盘引起的那一次 */
         const onWrite = (file) => {
@@ -3650,6 +3793,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 
     onunload() {
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
+        if (this._metaTimer) { window.clearTimeout(this._metaTimer); this._metaTimer = 0; }
         /* 还没落盘的「最近打开」别丢：卸载时补一次 */
         if (this._recentTimer) {
             window.clearTimeout(this._recentTimer);
@@ -3664,7 +3808,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
     }
 
     /* 「最近打开」记账：只存 path + 时间戳，最新的在前，最多 RECENT_MAX 条 ——
-     * 这是「浏览记录」，不是笔记元数据，绝不写进笔记或 frontmatter。
+     * 这是「浏览记录」，不是笔记元数据，绝不写进笔记或 metadata.json。
      * 600ms 防抖写盘：连着点几篇只会存一次 data.json。 */
     recordRecent(pathOrFile) {
         const path = typeof pathOrFile === "string" ? pathOrFile : (pathOrFile && pathOrFile.path);
@@ -3682,6 +3826,42 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             this._recentTimer = null;
             Promise.resolve(this.saveSettings()).catch(() => { });
         }, 600);
+    }
+
+    /* ---------- 元数据（files/metadata.json） ---------- */
+
+    /* 取一篇笔记的元数据对象（没读过 / 没有文件 -> null，调用方自行退回空对象） */
+    metaOf(file) {
+        const p = typeof file === "string" ? file : (file && file.path);
+        if (!p || !this.metaStore) return null;
+        return this.metaStore.get(p) || null;
+    }
+
+    /* 全量读一遍白名单内每篇的 files/metadata.json。
+     * 每批 64 个并发：771 个小 JSON 大约百来毫秒，比一把 Promise.all 稳。 */
+    async loadAllMetadata() {
+        const vault = this.app.vault;
+        const files = typeof vault.getMarkdownFiles === "function" ? vault.getMarkdownFiles() : [];
+        const list = files.filter((f) => this.isManaged(f));
+        const map = new Map();
+        for (let s = 0; s < list.length; s += 64) {
+            const batch = list.slice(s, s + 64);
+            const res = await Promise.all(batch.map(async (f) => [f.path, await readMetadataFile(vault, f.path)]));
+            for (const [p, data] of res) if (data) map.set(p, data);
+        }
+        this.metaStore = map;
+        this.metaLoaded = true;
+        if (this.index) { this.index.markDirty(); this.refreshViews(); }
+        return map.size;
+    }
+
+    /* metadata.json 变动后的重读（防抖：编辑器 / AI 插件可能连写好几个文件） */
+    scheduleMetaReload() {
+        if (this._metaTimer) window.clearTimeout(this._metaTimer);
+        this._metaTimer = window.setTimeout(() => {
+            this._metaTimer = 0;
+            Promise.resolve(this.loadAllMetadata()).catch(() => { });
+        }, 300);
     }
 
     scheduleRefresh() {
@@ -3821,33 +4001,26 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
     }
 
-    /* 重算一篇：值没变就不写（写盘会触发一轮 modify，白白刷面板）
-     * 写盘用「只替换 token_count 那一行」的文字改动，不用 processFrontMatter ——
-     * 后者会把整段 YAML 重新序列化，块标量（AI_qa / AI_take）和空值写法都可能被改写。
-     * 这里除了那一行的数字，文件里一个字节都不动。 */
+    /* 重算一篇：值没变就不写。token_count 现在在 files/metadata.json：
+     * 只改这一个字段（JSON.parse → 改字段 → JSON.stringify），其余键与顺序原样保留。
+     * 键不存在就不新建字段（和以前一样，只写已存在的 token_count）。 */
     async recountFile(file) {
         const vault = this.app.vault;
-        if (typeof vault.modify !== "function") return false;
         if (!this.isManaged(file)) return false;
         const text = await this.readText(file);
-        const src = String(text || "");
-        const m = /^(---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(src);
-        if (!m) return false;                             // 没有 frontmatter 的不碰
-        const open = m[1];
-        const head = m[2];
-        const close = m[3];
-        const rest = src.slice(m[0].length);              // 正文原样接回去，少一个字都不行
-        const line = /^([ \t]*token_count[ \t]*:[ \t]*)(\d+)[ \t]*$/m.exec(head);
-        if (!line) return false;                          // 键不存在就不新建字段
+        const meta = await readMetadataFile(vault, file.path);
+        if (!meta) return false;
+        if (!Object.prototype.hasOwnProperty.call(meta, "token_count")) return false;
         const want = estimateTokens(analyzeBody(splitFrontmatter(text).body), this.tokenOpts());
-        if (Number(line[2]) === want) return false;
-        const newHead = head.replace(/^([ \t]*token_count[ \t]*:[ \t]*)([^\r\n]*)$/m, (s, pre) => pre + want);
-        this.markSelfWrite(file.path);
+        if (Number(meta.token_count) === want) return false;
+        meta.token_count = want;
         try {
-            await vault.modify(file, open + newHead + close + rest);
+            const written = await writeMetadataFile(vault, file.path, meta);
+            if (!written) return false;
+            if (!this.metaStore) this.metaStore = new Map();
+            this.metaStore.set(file.path, meta);
             return true;
         } catch (e) {
-            this._selfWrites.delete(file.path);
             console.warn("[files-diy] 写 token_count 失败", file.path, e);
             return false;
         }
@@ -3907,6 +4080,11 @@ module.exports.stamp17 = stamp17;
 module.exports.sanitizeNoteName = sanitizeNoteName;
 module.exports.newNotePath = newNotePath;
 module.exports.newNoteContent = newNoteContent;
+module.exports.newNoteMetadata = newNoteMetadata;
+module.exports.metaPathFor = metaPathFor;
+module.exports.readMetadataFile = readMetadataFile;
+module.exports.writeMetadataFile = writeMetadataFile;
+module.exports.parseMetaBlock = parseMetaBlock;
 module.exports.NOTE_TEMPLATE_KEYS = NOTE_TEMPLATE_KEYS;
 /* 格式校验（原 metadata-ai 的格式巡检） */
 module.exports.FORMAT_KEYS = FORMAT_KEYS;

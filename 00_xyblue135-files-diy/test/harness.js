@@ -7,7 +7,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const VAULT_ROOT = "D:\\2document\\obsidian_data";
+/* 2026-12-22 库已迁到新位置；可用环境变量 QF_VAULT_ROOT 覆盖 */
+const VAULT_ROOT = process.env.QF_VAULT_ROOT || "D:\\0000\\deskbox_control\\grid_4\\obsidian_data";
 
 /* 极简 frontmatter 解析：取值风格尽量贴近 YAML / Obsidian 的 metadataCache。
  * 必须支持块标量（AI_qa: |- 这类多行文本），否则格式校验会把 752 篇的问答判成「结构不对」——
@@ -110,7 +111,16 @@ class FakeTFile {
 class FakeVault {
     constructor(rootFolder) {
         this.rootFolder = rootFolder;
-        this.adapter = { getResourcePath: (p) => p };
+        this.adapter = {
+            getResourcePath: (p) => p,
+            exists: async (p) => fs.existsSync(path.join(VAULT_ROOT, p)),
+            /* 读真盘；写只记在内存（测试绝不能改真库） */
+            read: async (p) => fs.readFileSync(path.join(VAULT_ROOT, p), "utf8"),
+            write: async (p, data) => {
+                this._adapterWrites = this._adapterWrites || new Map();
+                this._adapterWrites.set(p, String(data));
+            },
+        };
         this._files = null;
         this._fm = new Map();
         this._listeners = {};

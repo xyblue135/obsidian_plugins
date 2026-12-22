@@ -75,6 +75,7 @@ function textOf(el) {
 (async function main() {
     const plugin = new FilesDiyPlugin(app, { dir: "plugins/00_xyblue135-files-diy" });
     await plugin.onload();
+    await plugin.metaReady;   // 元数据在 files/metadata.json，要等一次性预读完成
     const index = plugin.index;
 
     console.log("\n=== 1. 索引构建 ===");
@@ -1074,39 +1075,44 @@ function textOf(el) {
             FilesDiyPlugin.sanitizeNoteName('a/b:c*d?"e#f') === "a b c d e f",
             FilesDiyPlugin.sanitizeNoteName('a/b:c*d?"e#f'));
         ok("空名字不给路径", FilesDiyPlugin.newNotePath("x", "   ") === "");
-        const body = FilesDiyPlugin.newNoteContent("新笔记", new Date(2026, 11, 8, 23, 26, 42, 123));
-        const bodyLines = body.split("\r\n");
-        /* 模板 = 14 键：4 个工作流键 + 10 个 AI 键，AI 键留空（不再写 []） */
-        ok("模板写满 14 键",
-            bodyLines.filter((l) => /^[A-Za-z_]+:/.test(l)).length === 14,
-            bodyLines.filter((l) => /^[A-Za-z_]+:/.test(l)).join(" | "));
+        const tplWhen = new Date(2026, 11, 8, 23, 26, 42, 123);
+        const body = FilesDiyPlugin.newNoteContent("新笔记", tplWhen);
+        const tpl = FilesDiyPlugin.newNoteMetadata(tplWhen);
+        /* 2026-12-22 起：md 正文留空（不再有 frontmatter），14 键模板落在 files/metadata.json */
+        ok("新建笔记 md 正文是空串（文章里不再有键位）", body === "", JSON.stringify(body));
+        ok("元数据模板写满 14 键",
+            Object.keys(tpl).length === 14 && FilesDiyPlugin.FORMAT_KEYS.every((k) => Object.prototype.hasOwnProperty.call(tpl, k)),
+            Object.keys(tpl).join(","));
         ok("模板顺序与字段表一致",
-            FilesDiyPlugin.FORMAT_KEYS.every((k, i) => bodyLines[i + 1].indexOf(k + ":") === 0),
-            bodyLines.slice(1, 15).map((l) => l.split(":")[0]).join(","));
-        ok("AI_* 十个键都留空（不是 []）",
+            FilesDiyPlugin.FORMAT_KEYS.every((k, i) => Object.keys(tpl)[i] === k),
+            Object.keys(tpl).join(","));
+        ok("AI_* 十个键都留空（null）",
             ["AI_title", "AI_tags", "AI_freshness", "AI_technical_depth", "AI_freshness_note",
                 "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa", "AI_last_verified"]
-                .every((k) => bodyLines.indexOf(k + ":") >= 0) && body.indexOf("[]") < 0,
-            (body.match(/AI_tags:.*/) || [""])[0]);
+                .every((k) => tpl[k] === null));
         ok("工作流键是 undone / unopen / 0",
-            bodyLines.indexOf("status: undone") === 1 &&
-            bodyLines.indexOf("visibility: unopen") === 2 &&
-            bodyLines.indexOf("token_count: 0") === 4);
-        ok("模板不再写 created（时间口径只用 updated）", body.indexOf("created:") < 0);
+            tpl.status === "undone" && tpl.visibility === "unopen" && tpl.token_count === 0);
+        ok("模板不再写 created（时间口径只用 updated）", !("created" in tpl));
         ok("时间戳是 17 位 yyyyMMddHHmmssSSS",
-            /updated: 20261208232642123/.test(body),
-            FilesDiyPlugin.stamp17(new Date(2026, 11, 8, 23, 26, 42, 123)));
-        ok("新文件用 CRLF（和库里正文一致，避免整篇 diff）",
-            body.indexOf("\r\n") > 0 && body.indexOf("\n\n") < 0);
-        /* 正文不写 H1：笔记名已经是文件名，正文再顶一个「# 名字」纯属重复 */
-        ok("模板正文没有「# 笔记名」这一行",
-            body.indexOf("\r\n# ") < 0 && body.split("\r\n").length === 17,
-            JSON.stringify(body.slice(-40)));
-        ok("模板末尾是一个空行（接完 frontmatter 就结束）",
-            /\r\n---\r\n$/.test(body), JSON.stringify(body.slice(-20)));
+            tpl.updated === "20261208232642123",
+            FilesDiyPlugin.stamp17(tplWhen));
+        ok("metaPathFor: 文章目录下 files/metadata.json",
+            FilesDiyPlugin.metaPathFor(ROOT + "/0_代码/x/x.md") === ROOT + "/0_代码/x/files/metadata.json",
+            FilesDiyPlugin.metaPathFor(ROOT + "/0_代码/x/x.md"));
+        const impPlain = FilesDiyPlugin.buildImportedNote("# 标题\n\n正文内容", "名字", tplWhen);
+        ok("导入没有 frontmatter 的 md：正文保留、元数据用模板",
+            impPlain.content.indexOf("# 标题") === 0 && impPlain.metadata.status === "undone"
+            && impPlain.metadata.token_count > 0);
+        const impFm = FilesDiyPlugin.buildImportedNote(
+            "---\nstatus: done\nAI_tags:\n  - aaa\n  - bbb\nAI_take: |\n  第一行\n  第二行\n---\n\n# 标题\n\n正文", "名字", tplWhen);
+        ok("导入带 frontmatter 的 md：键位搬进 metadata、正文不再带 ---",
+            impFm.content.indexOf("---") < 0 && impFm.content.indexOf("# 标题") === 0
+            && impFm.metadata.status === "done"
+            && Array.isArray(impFm.metadata.AI_tags) && impFm.metadata.AI_tags.join(",") === "aaa,bbb"
+            && impFm.metadata.AI_take === "第一行\n第二行",
+            JSON.stringify(impFm.metadata).slice(0, 160));
         ok("正文是空的时候也走模板、不写标题",
-            FilesDiyPlugin.buildImportedNote("   ", "空文章", new Date(2026, 11, 8, 23, 26, 42, 123))
-                .indexOf("# ") < 0);
+            FilesDiyPlugin.buildImportedNote("   ", "空文章", tplWhen).content === "");
 
         // 面板：新建条 + 提交
         panel.input.value = "";
@@ -1120,8 +1126,9 @@ function textOf(el) {
             !panel.newbarEl.hasClass("is-hidden") && panel.newbarDir.textContent.indexOf("0_代码") >= 0,
             panel.newbarDir.textContent);
         const writes = [];
+        let createdBody = null;
         vault.createFolder = async (p) => { writes.push("dir:" + p); };
-        vault.create = async (p, data) => { writes.push("file:" + p); return { path: p }; };
+        vault.create = async (p, data) => { writes.push("file:" + p); createdBody = data; return { path: p }; };
         panel.newbarInput.value = "我的新文章";
         await panel.commitNewNote();
         ok("提交后按「分类/名字/名字.md」落盘",
@@ -1130,6 +1137,13 @@ function textOf(el) {
         ok("新建笔记同时建好空 files 附件仓",
             writes.indexOf("dir:" + ROOT + "/0_代码/我的新文章/files") >= 0,
             writes.filter((w) => w.endsWith("/files")).join(" | "));
+        ok("新建的 md 是空的（没有 frontmatter、没有 H1）", createdBody === "", JSON.stringify(createdBody));
+        const mw = (vault._adapterWrites || new Map()).get(ROOT + "/0_代码/我的新文章/files/metadata.json") || "";
+        let mwObj = null;
+        try { mwObj = JSON.parse(mw); } catch (e) { }
+        ok("新建笔记的元数据写进 files/metadata.json（14 键 / undone / unopen）",
+            !!mwObj && mwObj.status === "undone" && mwObj.visibility === "unopen" && Object.keys(mwObj).length === 14
+            && mw.indexOf("\n") > 0, mw.slice(0, 80));
         ok("提交后新建条自己收起", panel.newbarEl.hasClass("is-hidden"));
         panel.openNewBar("");
         panel.newbarInput.value = "  ";
@@ -1355,35 +1369,50 @@ function textOf(el) {
             Math.abs(calc - realTok) <= Math.max(10, realTok * 0.02),
             probe.basename + " 算 " + calc + " / 库里 " + realTok);
 
-        /* 写盘只动那一行：processFrontMatter 会把整段 YAML 重新序列化，
-         * 块标量（AI_qa: |-）和空值写法都可能被改写，所以这里验证「只改数字」。 */
+        /* token_count 现在写在 files/metadata.json：只改这一个字段，
+         * 其它键（AI_qa 块标量等）与键序原样保留。 */
         {
             const fake = { path: ROOT + "/0_代码/_probe/_probe.md", extension: "md" };
-            const noKey = "---\r\nstatus: done\r\nAI_qa: |-\r\n  专家: 问题\r\n  答: 答案\r\n---\r\n\r\n中文正文中文\r\n";
             const bakRead = vault.cachedRead;
-            const bakModify = vault.modify;
+            const bakAdapterRead = vault.adapter.read;
+            const bakAdapterWrite = vault.adapter.write;
             let written = null;
-            vault.cachedRead = async () => noKey;
-            ok("正文里没有 token_count 键时什么都不写（不新建字段）",
+            const mdText = "中文正文中文";
+            const metaP = ROOT + "/0_代码/_probe/files/metadata.json";
+            vault.cachedRead = async () => mdText;
+            let meta = { status: "done", token_count: 1, AI_qa: "专家: 问题\n答: 答案" };
+            vault.adapter.read = async () => JSON.stringify(meta, null, 2);
+            vault.adapter.write = async (p, data) => { written = { p, data: String(data) }; };
+
+            const expected = FilesDiyPlugin.tokenCountOfContent(mdText, { unified: 0.55 });
+            ok("有键时按正文重算并写回 metadata.json",
+                (await plugin.recountFile(fake)) === true && written && written.p === metaP
+                && JSON.parse(written.data).token_count === expected,
+                "期望 " + expected + " / 写入 " + (written ? written.data.match(/"token_count": \d+/) : "无"));
+            ok("只改 token_count，其它键与顺序一个没动",
+                !!written && written.data === JSON.stringify(Object.assign({}, meta, { token_count: expected }), null, 2) + "\n",
+                written ? "长度 " + written.data.length : "无");
+
+            meta = { status: "done", AI_qa: "专家: 问题\n答: 答案" };
+            written = null;
+            ok("元数据里没有 token_count 键时什么都不写（不新建字段）",
                 (await plugin.recountFile(fake)) === false && written === null);
 
-            const withKey = noKey.replace("status: done", "status: done\r\ntoken_count: 1");
-            vault.cachedRead = async () => withKey;
-            vault.modify = async (f, data) => { written = data; };
-            const expected = FilesDiyPlugin.tokenCountOfContent(withKey, { unified: 0.55 });
-            ok("有键时按正文重算并写回", (await plugin.recountFile(fake)) === true &&
-                new RegExp("^token_count: " + expected + "$", "m").test(written || ""),
-                "期望 " + expected + " / 写入 " + String(written || "").match(/token_count: .*/));
-            ok("除了那一行数字，其它字节一个没动（块标量 / CRLF 都保住了）",
-                written === withKey.replace(/^token_count: \d+$/m, "token_count: " + expected),
-                "长度 " + (written || "").length + " vs " + withKey.length);
-
-            vault.cachedRead = async () => (withKey.replace(/^token_count: \d+$/m, "token_count: " + expected));
+            meta = { status: "done", token_count: expected, AI_qa: "专家: 问题\n答: 答案" };
+            written = null;
             ok("值已经是这个数就不再写盘（不刷面板）", (await plugin.recountFile(fake)) === false);
+            ok("md 里没有 metadata.json 也不写", (await (async () => {
+                const saved = vault.adapter.read;
+                vault.adapter.read = async () => { throw new Error("ENOENT"); };
+                const r = await plugin.recountFile(fake);
+                vault.adapter.read = saved;
+                return r;
+            })()) === false);
 
             vault.cachedRead = bakRead;
-            vault.modify = bakModify;
-            delete vault.modify;
+            vault.adapter.read = bakAdapterRead;
+            vault.adapter.write = bakAdapterWrite;
+            if (plugin.metaStore) plugin.metaStore.delete(fake.path);
         }
     }
 
@@ -1602,12 +1631,17 @@ function textOf(el) {
         ok("同时建好那篇的空 files 附件仓",
             writes2.indexOf("dir:" + ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/files") >= 0,
             writes2.filter((w) => w.endsWith("/files")).join(" | "));
-        /* 落盘的字节也要看：上次 fix-metadata 就是「只改了头、正文全丢」 */
-        ok("模板笔记落盘带 14 键、正文留空（不写 # 标题）",
-            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
-            written.indexOf("\r\n# ") < 0,
-            JSON.stringify(written.slice(-40)));
-        ok("模板笔记用 CRLF、以空行结尾", written.indexOf("\r\n") > 0 && /\r\n$/.test(written));
+        /* 落盘的字节也要看：md 留空、元数据进 files/metadata.json（4.0.0 起） */
+        const metaOfPath = (p) => {
+            const raw = (vault._adapterWrites || new Map()).get(p);
+            try { return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+        };
+        const tplMeta = metaOfPath(ROOT + "/0_代码/代码_c_c++/基础知识/AI 建议的目录/files/metadata.json");
+        ok("模板笔记落盘：md 留空、元数据 14 键写进 files/metadata.json",
+            written === "" && !!tplMeta && FilesDiyPlugin.FORMAT_KEYS.every((k) => k in tplMeta)
+            && tplMeta.status === "undone" && tplMeta.visibility === "unopen" && tplMeta.token_count === 0,
+            "md=" + JSON.stringify(written) + " meta=" + JSON.stringify(tplMeta).slice(0, 60));
+        ok("模板笔记的 md 不含 frontmatter 与 H1", written.indexOf("---") < 0 && written.indexOf("# ") < 0);
 
         /* 从文件选 = 往正文框里填内容（两条来源，同一条下游） */
         modal.nameEl.value = "";
@@ -1627,15 +1661,15 @@ function textOf(el) {
         ok("建出来的笔记落在 AI 给的目录，并带上附件正文",
             lastPath === "file:" + ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/指针与数组.md",
             lastPath);
-        /* 正文不能只剩开头：标题、第一段都要在，且总行数没塌 */
+        /* 正文不能只剩开头：标题、第一段都要在；元数据在 metadata.json 里，md 不带 frontmatter */
         ok("导入的正文完整写进笔记（不是只有前几行）",
-            written.indexOf("# 指针与数组") > 0 && written.indexOf("正文第一段。") > 0 &&
-            /\r\n$/.test(written) && written.split("\r\n").length >= 14,
-            written.split("\r\n").length + " 行");
+            written.indexOf("# 指针与数组") === 0 && written.indexOf("正文第一段。") > 0 &&
+            written.indexOf("---") < 0,
+            written.split("\n").length + " 行");
+        const impMeta = metaOfPath(ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/files/metadata.json");
         ok("导入时 14 键齐全，token_count 按正文算",
-            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => written.indexOf(k.split(":")[0] + ":") >= 0) &&
-            /token_count: [1-9]/.test(written),
-            (written.match(/token_count: \d+/) || ["无"])[0]);
+            !!impMeta && FilesDiyPlugin.FORMAT_KEYS.every((k) => k in impMeta) && impMeta.token_count > 0,
+            impMeta ? "token_count=" + impMeta.token_count : "无");
 
         /* 粘的正文同样要能一步落盘（这才是主用法：不经过任何文件选择） */
         modal.bodyEl.value = "# 粘的标题\r\n\r\n粘的正文。";
@@ -1644,8 +1678,8 @@ function textOf(el) {
         await modal.pick();
         const pastedPath = writes2.filter((w) => w.startsWith("file:")).pop() || "";
         ok("粘的正文也能直接建成笔记，正文完整写进去",
-            /\/粘贴落盘\/粘贴落盘\.md$/.test(pastedPath) && written.indexOf("粘的正文。") > 0 &&
-            written.indexOf("# 粘的标题") > 0,
+            /\/粘贴落盘\/粘贴落盘\.md$/.test(pastedPath) && written.indexOf("粘的正文。") >= 0 &&
+            written.indexOf("# 粘的标题") === 0 && written.indexOf("---") < 0,
             pastedPath);
 
         modal.setArticle(null);
@@ -1653,21 +1687,22 @@ function textOf(el) {
             modal.payload().indexOf("【我的文章】") < 0 &&
             modal.copyBtn.textContent === "复制提示词 + 结构");
 
-        /* 导入正文的 frontmatter 处理：已有元数据一行不动，只补缺的 14 键 */
+        /* 导入正文的元数据处理：md 开头若带旧 frontmatter，键位搬进 metadata 对象，正文只留正文 */
         const B = FilesDiyPlugin.buildImportedNote;
         const plain = B("# 只有正文\n\ncontent", "名字", new Date(2026, 11, 10, 1, 0, 0), { unified: 0.55 });
-        ok("没有 frontmatter 的 md：补上完整 14 键",
-            FilesDiyPlugin.NOTE_TEMPLATE_KEYS.every((k) => plain.indexOf(k.split(":")[0] + ":") >= 0),
-            plain.slice(0, 80));
-        ok("导入的正文原样接在后面、没被截断", /content/.test(plain) && /# 只有正文/.test(plain));
+        ok("没有 frontmatter 的 md：元数据用完整 14 键模板",
+            FilesDiyPlugin.FORMAT_KEYS.every((k) => k in plain.metadata) && Object.keys(plain.metadata).length === 14,
+            JSON.stringify(plain.metadata).slice(0, 80));
+        ok("导入的正文原样保留、没被截断",
+            plain.content === "# 只有正文\n\ncontent", JSON.stringify(plain.content.slice(0, 40)));
+        ok("token_count 按正文算（不是写死 0）", plain.metadata.token_count > 0, String(plain.metadata.token_count));
         const withFm = B("---\nAI_title: 《旧标题》\nstatus: done\n---\n\n老正文", "名字");
-        ok("已有 frontmatter 保持原样（不重排、不丢）",
-            withFm.indexOf("AI_title: 《旧标题》") > 0 && withFm.indexOf("status: done") > 0 && withFm.indexOf("老正文") > 0,
-            withFm.split("\n").slice(0, 6).join(" | "));
-        ok("已有的 status 不被模板里的 undone 覆盖", (withFm.match(/status:/g) || []).length === 1);
-        ok("token_count 按正文算（不是写死 0）", /token_count: [1-9]/.test(withFm),
-            (withFm.match(/token_count: \d+/) || ["无"])[0]);
-        ok("空的附件正文退回 14 键模板", B("   \n", "名字").indexOf("token_count: 0") > 0);
+        ok("旧 frontmatter 的键搬进 metadata 对象，md 里不再留 ---",
+            withFm.metadata.AI_title === "《旧标题》" && withFm.metadata.status === "done"
+            && withFm.content === "老正文" && withFm.content.indexOf("---") < 0,
+            JSON.stringify({ c: withFm.content, m: withFm.metadata }).slice(0, 120));
+        ok("已有的 status 不被模板里的 undone 覆盖", withFm.metadata.status === "done");
+        ok("空的附件正文退回 14 键模板", B("   \n", "名字").metadata.token_count === 0 && B("   \n", "名字").content === "");
 
         /* 文件名里的非法字符就地收紧，别等 createFolder 报错 */
         ok("新目录名去掉 Windows 非法字符",
@@ -1925,14 +1960,16 @@ function textOf(el) {
             try {
                 panel.copyArticle(item, true);
                 await new Promise((r) => setTimeout(r, 5));
-                ok("含元数据：连 frontmatter 一起复制",
-                    !!copied && copied.indexOf("---") === 0 && copied.indexOf("status:") > 0,
+                ok("含元数据：metadata.json 的 JSON 块 + 正文",
+                    !!copied && copied.indexOf("```json\n") === 0 && copied.indexOf('"status":') > 0
+                    && copied.indexOf('"token_count":') > 0
+                    && copied.indexOf(raw.replace(/\r\n?/g, "\n").trim()) > 0,
                     copied ? copied.slice(0, 24).replace(/\n/g, "\\n") : "没复制到");
                 copied = null;
                 panel.copyArticle(item, false);
                 await new Promise((r) => setTimeout(r, 5));
-                ok("不含元数据：从正文开始，没有 frontmatter",
-                    !!copied && copied.indexOf("---") !== 0 && copied.indexOf("status:") < 0,
+                ok("不含元数据：从正文开始，没有元数据块",
+                    !!copied && copied.indexOf("```json") !== 0 && copied.indexOf('"token_count"') < 0,
                     copied ? copied.slice(0, 24).replace(/\n/g, "\\n") : "没复制到");
                 ok("不含元数据 = 文件正文（逐字相同）",
                     copied === FilesDiyPlugin.splitFrontmatter(raw).body.replace(/\r\n?/g, "\n").trim(),
