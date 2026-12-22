@@ -70,6 +70,12 @@ const DEFAULT_SETTINGS = {
     tokenUnifiedFactor: 0.55,
     tokenCnFactor: 0.5,
     tokenEnFactor: 0.25,
+
+    /* ---- 正文顶部元数据卡（4.1.0，2026-12-22） ----
+     * md 没了 frontmatter，Obsidian 自带属性面板也就空了；这里补一张插件自己画的卡片。
+     * metaCardInNote = 打开文章时显示；metaCardOpen = 卡片里长字段（长摘要/点评/问答）默认展开。 */
+    metaCardInNote: true,
+    metaCardOpen: false,
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -3529,6 +3535,17 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     this.plugin.refreshViews();
                 }));
 
+        new obsidian_1.Setting(containerEl)
+            .setName("正文顶部显示元数据卡")
+            .setDesc("打开白名单内的文章时，正文顶部显示一张元数据卡（状态 / 可见性 / 时效 / 标题 / 标签 / 摘要 / AI 字段），点卡上的「编辑」可直接改 14 键，保存写回同目录的 files/metadata.json。卡片是插件画的 DOM，不写进 md。")
+            .addToggle((t) => t
+                .setValue(this.plugin.settings[META_CARD_SETTING] !== false)
+                .onChange(async (v) => {
+                    this.plugin.settings[META_CARD_SETTING] = v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshNoteMetaCards();
+                }));
+
         containerEl.createEl("h4", { text: "元数据（模板 / 格式校验）" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "新建笔记按 14 键模板写 files/metadata.json：status / visibility / updated / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
@@ -3677,6 +3694,340 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
     }
 }
 
+/* ==================== 正文顶部元数据卡（4.1.0，2026-12-22） ====================
+ * 4.0.0 把元数据搬出 md 之后，Obsidian 自带的「属性」面板就空了（它只认 frontmatter）。
+ * 这里在每篇白名单文章的正文顶部画一张卡片：默认只读，点「编辑」就地改 14 个键，
+ * 保存只写 files/metadata.json —— md 正文仍然一个键都不带。
+ * 卡片是插件画的 DOM，不进文件，所以导出 / 同步 / 博客抓源都不受影响。 */
+
+const META_CARD_SETTING = "metaCardInNote";
+
+const META_EDIT_FIELDS = [
+    { key: "status", kind: "select", options: ["undone", "done"] },
+    { key: "visibility", kind: "select", options: ["unopen", "open"] },
+    { key: "updated", kind: "text" },
+    { key: "token_count", kind: "number" },
+    { key: "AI_last_verified", kind: "text" },
+    { key: "AI_title", kind: "text" },
+    { key: "AI_tags", kind: "tags" },
+    { key: "AI_freshness", kind: "select", options: ["", "可用", "部分可用", "不可用", "仍可用"] },
+    { key: "AI_technical_depth", kind: "number" },
+    { key: "AI_freshness_note", kind: "textarea" },
+    { key: "AI_summary_short", kind: "textarea" },
+    { key: "AI_summary_long", kind: "textarea" },
+    { key: "AI_take", kind: "textarea" },
+    { key: "AI_qa", kind: "textarea" },
+];
+
+const META_FIELD_LABELS = {
+    status: "状态", visibility: "可见性", updated: "更新时间", token_count: "token 数",
+    AI_last_verified: "AI 复检时间", AI_title: "AI 标题", AI_tags: "AI 标签",
+    AI_freshness: "时效", AI_technical_depth: "技术深度", AI_freshness_note: "时效说明",
+    AI_summary_short: "短摘要", AI_summary_long: "长摘要", AI_take: "一句话点评", AI_qa: "面试问答",
+};
+
+/* 元数据对象 -> 编辑表单的原始字符串（与控件类型一致） */
+function metaEditRaw(meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const out = {};
+    for (const f of META_EDIT_FIELDS) {
+        const v = m[f.key];
+        if (f.kind === "tags") out[f.key] = Array.isArray(v) ? v.join(", ") : (v == null ? "" : String(v));
+        else out[f.key] = v == null ? "" : String(v);
+    }
+    return out;
+}
+
+/* 标签输入（逗号 / 中文逗号 / 换行分隔，自动去掉 # 与空白）-> 数组；空 -> null */
+function parseMetaTags(raw) {
+    const list = String(raw == null ? "" : raw).split(/[,，\n]/)
+        .map((s) => s.trim().replace(/^#+/, "").trim())
+        .filter(Boolean);
+    return list.length ? list : null;
+}
+
+/* 表单原始字符串 -> 新元数据对象。
+ * 键顺序固定按 META_EDIT_FIELDS（=14 键模板）走；元数据里原有的未知键原样接在后面，不丢数据。 */
+function metaFromEditRaw(meta, raw) {
+    const src = meta && typeof meta === "object" ? meta : {};
+    const val = (k) => String(raw && raw[k] != null ? raw[k] : "").trim();
+    const next = {};
+    for (const f of META_EDIT_FIELDS) {
+        const k = f.key, t = val(k);
+        if (k === "AI_tags") next[k] = parseMetaTags(t);
+        else if (k === "token_count") next[k] = t === "" ? 0 : (/^\d+$/.test(t) ? Number(t) : t);
+        else if (k === "AI_technical_depth") next[k] = t === "" ? null : (/^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t);
+        else next[k] = t === "" ? null : t;
+    }
+    for (const k of Object.keys(src)) {
+        if (!(k in next)) next[k] = src[k];
+    }
+    return next;
+}
+
+/* 编辑校验：返回错误文案数组（空数组 = 可以保存）。删掉必填的工作流键会拦，其余空着不拦。 */
+function validateMetaEdit(meta) {
+    const errs = [];
+    for (const k of FORMAT_KEYS) {
+        if (!(k in meta)) continue;
+        const v = meta[k];
+        const text = asFormatText(v);
+        if (isBlankValue(v)) {
+            if (k === "status" || k === "visibility" || k === "updated" || k === "token_count") {
+                errs.push(META_FIELD_LABELS[k] + "（" + k + "）不能为空");
+            }
+            continue;
+        }
+        const rule = FORMAT_RULES[k];
+        if (rule && rule.check) {
+            const msg = rule.check(text);
+            if (msg) errs.push(META_FIELD_LABELS[k] + "（" + k + "）：" + msg);
+        }
+    }
+    return errs;
+}
+
+/* 只读展示的派生值：状态 / 可见性 / 时效 / 标题 / 标签 / 摘要…… */
+function metaCardView(meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const titles = titleItems(m.AI_title);
+    const tags = Array.isArray(m.AI_tags) ? m.AI_tags.map(String).filter(Boolean) : [];
+    return {
+        status: String(m.status || "").trim().toLowerCase(),
+        visibility: String(m.visibility || "").trim().toLowerCase(),
+        freshness: normalizeFreshness(m.AI_freshness),
+        depth: m.AI_technical_depth == null || m.AI_technical_depth === "" ? null : numOf(m.AI_technical_depth),
+        tokens: numOf(m.token_count),
+        updatedRaw: m.updated == null ? "" : String(m.updated),
+        updated: parseStamp(m.updated),
+        verifiedRaw: m.AI_last_verified == null ? "" : String(m.AI_last_verified),
+        verified: parseStamp(m.AI_last_verified),
+        titles,
+        tags,
+        short: String(m.AI_summary_short || ""),
+        summaryLong: String(m.AI_summary_long || ""),
+        take: String(m.AI_take || ""),
+        qa: String(m.AI_qa || ""),
+        freshNote: String(m.AI_freshness_note || "").replace(/^\|-\s*/, ""),
+    };
+}
+
+/* 每篇文档画一张卡（挂在对应 leaf 的 view 上）。
+ * 卡片是 view.contentEl 的第一个子元素；宿主加 .qf-meta-host 类改成纵向 flex，
+ * 卡片钉在顶部，下面的编辑区 / 阅读区自己滚动。切文件、切模式、关掉设置都在 sync() 里收口。 */
+class NoteMetaCard {
+    constructor(plugin, view) {
+        this.plugin = plugin;
+        this.view = view;
+        this.el = null;
+        this.editing = false;
+        this.filePath = "";
+        this.controls = null;
+        this.errEl = null;
+    }
+
+    get host() {
+        const v = this.view;
+        return (v && (v.contentEl || v.containerEl)) || null;
+    }
+
+    get file() {
+        const f = this.view && this.view.file;
+        return f && f.extension === "md" ? f : null;
+    }
+
+    destroy() {
+        if (this.el) { try { this.el.remove(); } catch (e) { } }
+        const host = this.host;
+        if (host && host.classList) host.classList.remove("qf-meta-host");
+        this.el = null;
+        this.controls = null;
+        this.errEl = null;
+        this.editing = false;
+    }
+
+    ensureEl(host) {
+        if (!this.el) {
+            this.el = document.createElement("div");
+            this.el.className = "qf-note-meta";
+        }
+        if (this.el.parentElement !== host) host.insertBefore(this.el, host.firstChild || null);
+        if (host.classList) host.classList.add("qf-meta-host");
+    }
+
+    metaNow() {
+        const file = this.file;
+        if (!file) return null;
+        const m = this.plugin.metaOf ? this.plugin.metaOf(file) : null;
+        return m && typeof m === "object" ? m : null;
+    }
+
+    /* 每次刷新（换文件 / 切模式 / 元数据重读）都走这里。
+     * 正在编辑时只保证卡片还在，绝不重画 —— 否则用户没保存的输入会被冲掉。 */
+    sync() {
+        const plugin = this.plugin;
+        const host = this.host;
+        const file = this.file;
+        const on = !!plugin.settings[META_CARD_SETTING];
+        if (!host || !on || !file || !plugin.isManaged(file)) { this.destroy(); return; }
+        this.ensureEl(host);
+        if (this.filePath !== file.path) {
+            this.filePath = file.path;
+            this.editing = false;
+            this.controls = null;
+        }
+        if (this.editing) return;
+        this.renderView();
+    }
+
+    renderView() {
+        const el = this.el;
+        if (!el) return;
+        el.empty();
+        const meta = this.metaNow();
+        const vm = metaCardView(meta || {});
+        const openAll = !!this.plugin.settings.metaCardOpen;
+
+        const head = el.createDiv({ cls: "qf-meta-head" });
+        head.createSpan({ cls: "qf-meta-kind", text: "元数据" });
+        const badge = (text, attr) => {
+            const b = head.createSpan({ cls: "qf-meta-chip", text });
+            if (attr) b.setAttr("data-state", attr);
+            return b;
+        };
+        badge(vm.status === "done" ? "完成" : vm.status === "undone" ? "未完成" : "状态未设", vm.status || "none");
+        badge(vm.visibility === "open" ? "公开" : vm.visibility === "unopen" ? "私密" : "可见性未设", vm.visibility || "none");
+        if (vm.freshness) badge(FRESH_LABEL[vm.freshness] || String(vm.freshness), "fresh-" + vm.freshness);
+        if (vm.depth != null) badge("深度 " + vm.depth);
+        if (vm.tokens != null) badge("token " + vm.tokens);
+        if (vm.updated) badge("更新 " + fmtDate(vm.updated));
+
+        head.createDiv({ cls: "qf-meta-spacer" });
+        const btnExpand = head.createEl("button", { cls: "qf-meta-btn", text: openAll ? "收起" : "展开" });
+        btnExpand.addEventListener("click", (e) => {
+            e.preventDefault(); e.stopPropagation();
+            this.plugin.settings.metaCardOpen = !openAll;
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+            this.renderView();
+        });
+        const btnEdit = head.createEl("button", { cls: "qf-meta-btn", text: "编辑" });
+        btnEdit.addEventListener("click", (e) => {
+            e.preventDefault(); e.stopPropagation();
+            this.startEdit();
+        });
+
+        if (!meta) {
+            el.createDiv({ cls: "qf-meta-empty", text: "这篇还没有 files/metadata.json（点「编辑」新建一份 14 键模板）" });
+            return;
+        }
+
+        const body = el.createDiv({ cls: "qf-meta-body" });
+        const row = (label, text) => {
+            if (!text) return;
+            const r = body.createDiv({ cls: "qf-meta-row" });
+            r.createSpan({ cls: "qf-meta-k", text: label });
+            r.createSpan({ cls: "qf-meta-v", text });
+        };
+        row("标题", vm.titles.join(" · "));
+        if (vm.tags.length) {
+            const r = body.createDiv({ cls: "qf-meta-row" });
+            r.createSpan({ cls: "qf-meta-k", text: "标签" });
+            const v = r.createSpan({ cls: "qf-meta-v qf-meta-tags" });
+            for (const t of vm.tags) v.createSpan({ cls: "qf-meta-tag", text: "#" + t });
+        }
+        row("短摘要", vm.short);
+        if (openAll) {
+            row("长摘要", vm.summaryLong);
+            row("点评", vm.take);
+            row("问答", vm.qa);
+            row("时效说明", vm.freshNote);
+            if (vm.verifiedRaw) row("复检", vm.verified ? fmtDate(vm.verified) + "（" + vm.verifiedRaw + "）" : vm.verifiedRaw);
+            if (vm.updatedRaw) row("更新时间", vm.updatedRaw);
+        } else if (vm.qa || vm.take || vm.summaryLong || vm.freshNote) {
+            el.createDiv({ cls: "qf-meta-more", text: "… 还有长摘要 / 点评 / 问答 / 时效说明，点「展开」" });
+        }
+    }
+
+    startEdit() {
+        const el = this.el;
+        if (!el) return;
+        const meta = this.metaNow();
+        this.raw = metaEditRaw(meta || newNoteMetadata(new Date()));
+        this.editing = true;
+        this.renderEdit();
+    }
+
+    renderEdit() {
+        const el = this.el;
+        if (!el) return;
+        el.empty();
+        const head = el.createDiv({ cls: "qf-meta-head" });
+        head.createSpan({ cls: "qf-meta-kind", text: "编辑元数据" });
+        head.createSpan({ cls: "qf-meta-sub", text: "写入 files/metadata.json，不碰 md 正文" });
+
+        const form = el.createDiv({ cls: "qf-meta-form" });
+        this.controls = {};
+        for (const f of META_EDIT_FIELDS) {
+            const wrap = form.createDiv({ cls: "qf-meta-field" + (f.kind === "textarea" ? " is-wide" : "") });
+            wrap.createEl("label", { cls: "qf-meta-label", text: META_FIELD_LABELS[f.key] + " · " + f.key });
+            const cur = this.raw[f.key] == null ? "" : String(this.raw[f.key]);
+            let ctl;
+            if (f.kind === "select") {
+                ctl = wrap.createEl("select", { cls: "qf-meta-input" });
+                for (const opt of f.options) {
+                    const o = ctl.createEl("option", { text: opt === "" ? "—" : opt });
+                    o.value = opt;
+                }
+                ctl.value = cur;
+            } else if (f.kind === "textarea") {
+                ctl = wrap.createEl("textarea", { cls: "qf-meta-input", attr: { rows: String(Math.min(8, Math.max(2, cur.split("\n").length))) } });
+                ctl.value = cur;
+            } else {
+                ctl = wrap.createEl("input", { cls: "qf-meta-input", type: f.kind === "number" ? "number" : "text" });
+                ctl.value = cur;
+            }
+            ctl.dataset.key = f.key;
+            this.controls[f.key] = ctl;
+        }
+        this.errEl = el.createDiv({ cls: "qf-meta-err" });
+        const actions = el.createDiv({ cls: "qf-meta-actions" });
+        const saveBtn = actions.createEl("button", { cls: "qf-meta-btn mod-cta", text: "保存" });
+        const cancelBtn = actions.createEl("button", { cls: "qf-meta-btn", text: "取消" });
+        saveBtn.addEventListener("click", (e) => {
+            e.preventDefault(); e.stopPropagation();
+            void this.saveEdit();
+        });
+        cancelBtn.addEventListener("click", (e) => {
+            e.preventDefault(); e.stopPropagation();
+            this.editing = false;
+            this.controls = null;
+            this.renderView();
+        });
+    }
+
+    async saveEdit() {
+        const file = this.file;
+        if (!file || !this.controls) return;
+        const raw = {};
+        for (const f of META_EDIT_FIELDS) raw[f.key] = this.controls[f.key] ? this.controls[f.key].value : "";
+        const next = metaFromEditRaw(this.metaNow(), raw);
+        const errs = validateMetaEdit(next);
+        if (errs.length) {
+            if (this.errEl) this.errEl.setText("没保存：" + errs.join("；"));
+            return;
+        }
+        const ok = await this.plugin.saveNoteMetadata(file, next);
+        if (!ok) {
+            if (this.errEl) this.errEl.setText("写入 files/metadata.json 失败");
+            return;
+        }
+        this.editing = false;
+        this.controls = null;
+        this.renderView();
+        new obsidian_1.Notice("已保存元数据：" + file.basename);
+    }
+}
+
 /* ---------------- 插件入口 ---------------- */
 
 class FilesDiyPlugin extends obsidian_1.Plugin {
@@ -3694,6 +4045,9 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.metaLoaded = false;
         this._metaTimer = 0;
         this.metaReady = this.loadAllMetadata().catch((e) => { console.warn("[files-diy] 加载元数据失败", e); });
+        /* 正文顶部元数据卡：view -> NoteMetaCard；_metaCardTimer 做刷新防抖 */
+        this._noteCards = new WeakMap();
+        this._metaCardTimer = 0;
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
 
@@ -3784,7 +4138,17 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 
         this.addSettingTab(new FilesDiySettingTab(this.app, this));
 
+        /* 正文顶部元数据卡：换文件 / 切编辑-阅读模式 / 拖动分栏都要同步一次。
+         * 卡片只是插件画的 DOM，绝不写回 md。 */
+        if (this.app.workspace && typeof this.app.workspace.on === "function") {
+            const syncCards = () => this.scheduleNoteMetaRefresh();
+            this.registerEvent(this.app.workspace.on("file-open", syncCards));
+            this.registerEvent(this.app.workspace.on("active-leaf-change", syncCards));
+            this.registerEvent(this.app.workspace.on("layout-change", syncCards));
+        }
+
         this.app.workspace.onLayoutReady(() => {
+            this.scheduleNoteMetaRefresh();
             if (!this.settings.autoOpenPanel) return;
             if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) return;   // 布局里已有，Obsidian 自己恢复
             Promise.resolve(this.activateView(true)).catch((e) => console.warn("[files-diy] 打开面板失败", e));
@@ -3794,6 +4158,16 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
     onunload() {
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
         if (this._metaTimer) { window.clearTimeout(this._metaTimer); this._metaTimer = 0; }
+        if (this._metaCardTimer) { window.clearTimeout(this._metaCardTimer); this._metaCardTimer = 0; }
+        /* 卸掉所有元数据卡（禁用 / 重载插件后别留一堆孤儿 DOM） */
+        try {
+            if (this._noteCards && this.app.workspace && typeof this.app.workspace.getLeavesOfType === "function") {
+                for (const leaf of (this.app.workspace.getLeavesOfType("markdown") || [])) {
+                    const card = leaf && leaf.view && this._noteCards.get(leaf.view);
+                    if (card) card.destroy();
+                }
+            }
+        } catch (e) { }
         /* 还没落盘的「最近打开」别丢：卸载时补一次 */
         if (this._recentTimer) {
             window.clearTimeout(this._recentTimer);
@@ -3852,7 +4226,64 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.metaStore = map;
         this.metaLoaded = true;
         if (this.index) { this.index.markDirty(); this.refreshViews(); }
+        this.refreshNoteMetaCards();
         return map.size;
+    }
+
+    /* ---------- 正文顶部元数据卡（4.1.0） ---------- */
+
+    /* 换文件 / 切模式时事件会连发好几个，120ms 防抖后统一对一遍所有 markdown 叶子 */
+    scheduleNoteMetaRefresh() {
+        if (this._metaCardTimer) window.clearTimeout(this._metaCardTimer);
+        this._metaCardTimer = window.setTimeout(() => {
+            this._metaCardTimer = 0;
+            this.refreshNoteMetaCards();
+        }, 120);
+    }
+
+    /* 给每个打开的 markdown 叶子同步元数据卡：受管 + 开了开关就画/刷新，否则销毁。
+     * 编辑中的卡片会被 sync() 原样保留（不能把用户没保存的输入冲掉）。 */
+    refreshNoteMetaCards() {
+        const ws = this.app && this.app.workspace;
+        if (!ws || typeof ws.getLeavesOfType !== "function") return;
+        if (!this._noteCards) this._noteCards = new WeakMap();
+        let leaves = [];
+        try { leaves = ws.getLeavesOfType("markdown") || []; } catch (e) { leaves = []; }
+        for (const leaf of leaves) {
+            const view = leaf && leaf.view;
+            if (!view) continue;
+            let card = this._noteCards.get(view);
+            if (!card) {
+                card = new NoteMetaCard(this, view);
+                this._noteCards.set(view, card);
+            }
+            try { card.sync(); } catch (e) { console.warn("[files-diy] 元数据卡渲染失败", e); }
+        }
+        /* 关掉开关后兜底：清掉可能残留的卡片节点（比如叶子已经关了但 DOM 还在） */
+        if (!this.settings[META_CARD_SETTING] && typeof document !== "undefined" && document.querySelectorAll) {
+            const nodes = document.querySelectorAll(".qf-note-meta");
+            for (const n of nodes) {
+                if (n.parentElement && n.parentElement.classList) n.parentElement.classList.remove("qf-meta-host");
+                try { n.remove(); } catch (e) { }
+            }
+        }
+    }
+
+    /* 元数据卡的「保存」：只写 files/metadata.json，不碰 md 正文。
+     * 写完同时更新内存表（面板 / 卡片立刻变），再让索引重算与面板刷新。 */
+    async saveNoteMetadata(file, data) {
+        if (!file) return false;
+        const vault = this.app.vault;
+        let written = false;
+        try { written = await writeMetadataFile(vault, file.path, data); } catch (e) { written = false; }
+        if (!written) return false;
+        if (!this.metaStore) this.metaStore = new Map();
+        this.metaStore.set(file.path, data);
+        this.metaLoaded = true;
+        if (this.index) this.index.markDirty();
+        this.refreshViews();
+        this.refreshNoteMetaCards();
+        return true;
     }
 
     /* metadata.json 变动后的重读（防抖：编辑器 / AI 插件可能连写好几个文件） */
@@ -4118,3 +4549,11 @@ module.exports.normalizeWhitelist = normalizeWhitelist;
 module.exports.pathInWhitelist = pathInWhitelist;
 module.exports.DEFAULT_WHITELIST = DEFAULT_WHITELIST;
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
+/* 正文顶部元数据卡（4.1.0） */
+module.exports.NoteMetaCard = NoteMetaCard;
+module.exports.metaEditRaw = metaEditRaw;
+module.exports.metaFromEditRaw = metaFromEditRaw;
+module.exports.parseMetaTags = parseMetaTags;
+module.exports.validateMetaEdit = validateMetaEdit;
+module.exports.metaCardView = metaCardView;
+module.exports.META_EDIT_FIELDS = META_EDIT_FIELDS;

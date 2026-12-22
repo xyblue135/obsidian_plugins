@@ -64,6 +64,64 @@ function ok(name, cond, detail) {
     else { fail++; failures.push(name + "  " + (detail || "")); console.log("  ✗ " + name + "  " + (detail || "")); }
 }
 
+
+/* 极简 DOM 替身：只实现元数据卡用到的那些方法（Obsidian 的 el.createEl / createDiv / ... 扩展） */
+class FakeEl {
+    constructor(tag) {
+        this.tagName = String(tag || "div").toUpperCase();
+        this.children = [];
+        this.parentElement = null;
+        this._text = "";
+        this.className = "";
+        this.dataset = {};
+        this.attrs = {};
+        this.value = "";
+        this._listeners = {};
+        const self = this;
+        this.classList = {
+            add(c) { const set = new Set(self.className.split(/\s+/).filter(Boolean)); set.add(c); self.className = [...set].join(" "); },
+            remove(c) { self.className = self.className.split(/\s+/).filter((x) => x && x !== c).join(" "); },
+            contains(c) { return self.className.split(/\s+/).indexOf(c) >= 0; },
+        };
+    }
+    get firstChild() { return this.children[0] || null; }
+    get textContent() { return [this._text].concat(this.children.map((c) => c.textContent)).filter(Boolean).join(" "); }
+    set textContent(v) { this._text = String(v); this.children = []; }
+    empty() { for (const c of this.children) c.parentElement = null; this.children = []; this._text = ""; }
+    createEl(tag, o) {
+        const el = new FakeEl(tag);
+        const opt = o || {};
+        if (opt.cls) el.className = opt.cls;
+        if (opt.text != null) el._text = String(opt.text);
+        if (opt.type) el.type = opt.type;
+        if (opt.attr) for (const k of Object.keys(opt.attr)) el.attrs[k] = opt.attr[k];
+        if (opt.value != null) el.value = String(opt.value);
+        this.appendChild(el);
+        return el;
+    }
+    createDiv(o) { return this.createEl("div", o); }
+    createSpan(o) { return this.createEl("span", o); }
+    appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
+    insertBefore(c, ref) {
+        c.parentElement = this;
+        const i = ref ? this.children.indexOf(ref) : -1;
+        if (i < 0) this.children.push(c); else this.children.splice(i, 0, c);
+        return c;
+    }
+    remove() { const par = this.parentElement; if (par) par.children = par.children.filter((x) => x !== this); this.parentElement = null; }
+    setAttr(k, v) { this.attrs[k] = String(v); }
+    setText(t) { this._text = String(t); this.children = []; }
+    addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+    click() { for (const fn of this._listeners.click || []) fn({ preventDefault() { }, stopPropagation() { } }); }
+}
+function findAll(el, cls, out) {
+    out = out || [];
+    if (!el) return out;
+    if (String(el.className || "").split(/\s+/).indexOf(cls) >= 0) out.push(el);
+    for (const c of el.children || []) findAll(c, cls, out);
+    return out;
+}
+
 /* 把替身 DOM 的文字全捞出来（弹窗内容断言用） */
 function textOf(el) {
     if (!el) return "";
@@ -2272,6 +2330,140 @@ function textOf(el) {
         const hitItem = hits.length ? hits[0].item : null;
         ok("tooltip 给出名字不合规的具体原因",
             !!hitItem && /名字不合规/.test(panel.tooltip(hitItem)));
+    }
+
+    console.log("\n=== 21. 正文顶部元数据卡（4.1.0） ===");
+    {
+        const P = FilesDiyPlugin;
+        /* ---- 纯函数 ---- */
+        const raw = P.metaEditRaw({ status: "done", AI_tags: ["a", "b"], AI_technical_depth: 42, token_count: 123, AI_title: "《T》" });
+        ok("metaEditRaw：数组展开成逗号串，数字转字符串",
+            raw.AI_tags === "a, b" && raw.AI_technical_depth === "42" && raw.status === "done");
+        ok("parseMetaTags：去 #、支持中英文逗号与换行，空 -> null",
+            JSON.stringify(P.parseMetaTags("#a, b，c\nd")) === JSON.stringify(["a", "b", "c", "d"]) &&
+            P.parseMetaTags("  ") === null, JSON.stringify(P.parseMetaTags("#a, b，c\nd")));
+        const next = P.metaFromEditRaw({ status: "done", foo: "bar" }, {
+            status: "undone", visibility: "open", updated: "20261222214352000", token_count: "12",
+            AI_tags: "#x, y", AI_technical_depth: "40", AI_qa: "专家: q\n\n答: a", AI_title: "《N》",
+        });
+        ok("metaFromEditRaw：数字回数字、空值回 null、未知键保留",
+            next.status === "undone" && next.token_count === 12 && next.AI_technical_depth === 40 &&
+            Array.isArray(next.AI_tags) && next.AI_tags.length === 2 &&
+            next.AI_summary_short === null && next.foo === "bar");
+        ok("metaFromEditRaw：前 14 键顺序与 FORMAT_KEYS 完全一致，未知键排在后面",
+            Object.keys(next).slice(0, 14).join(",") === P.FORMAT_KEYS.join(",") &&
+            Object.keys(next)[14] === "foo",
+            Object.keys(next).join(","));
+        ok("metaFromEditRaw：空 token_count 回 0，可选项清空回 null",
+            P.metaFromEditRaw({}, { status: "done", visibility: "open", token_count: "", AI_title: "  " }).token_count === 0 &&
+            P.metaFromEditRaw({}, { status: "done", visibility: "open", token_count: "", AI_title: "  " }).AI_title === null);
+        ok("validateMetaEdit：合规数据 0 错误", P.validateMetaEdit(next).length === 0, P.validateMetaEdit(next).join(" | "));
+        const badNext = P.metaFromEditRaw({}, { status: "nope", visibility: "open", updated: "123", token_count: "x", AI_freshness: "坏了", AI_technical_depth: "200" });
+        const errs = P.validateMetaEdit(badNext);
+        ok("validateMetaEdit：坏状态 / 短时间戳 / 坏 token / 坏时效 / 深度越界全被拦",
+            errs.some((e) => e.indexOf("状态") >= 0) && errs.some((e) => e.indexOf("更新时间") >= 0) &&
+            errs.some((e) => e.indexOf("token 数") >= 0) && errs.some((e) => e.indexOf("时效") >= 0) &&
+            errs.some((e) => e.indexOf("技术深度") >= 0), errs.join(" | "));
+        ok("validateMetaEdit：工作流键空着会被拦，可选字段（AI_qa 等）空着不拦",
+            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "done", visibility: "open", updated: "", token_count: "1" }))
+                .some((e) => e.indexOf("更新时间") >= 0) &&
+            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "done", visibility: "open", updated: "20261222214352000", token_count: "1" })).length === 0);
+
+        /* ---- DOM 卡：用极简 FakeEl 跑渲染 / 编辑 / 保存 ---- */
+        const bakCreate = global.document.createElement;
+        global.document.createElement = (tag) => new FakeEl(tag);
+        const item = index.items.find((it) => it.title && it.tags.length && it.summary && it.status === "done" && it.visibility === "open") || index.items[0];
+        const snap = JSON.parse(JSON.stringify(plugin.metaOf(item.file)));
+        const host = new FakeEl("div");
+        const view = { contentEl: host, file: item.file, getViewType: () => "markdown" };
+        const card = new P.NoteMetaCard(plugin, view);
+        card.sync();
+        ok("受管笔记：卡片插在正文顶部（host 第一个子元素），宿主带 qf-meta-host",
+            host.children[0] === card.el && host.classList.contains("qf-meta-host"));
+        const text1 = host.textContent;
+        ok("只读卡片：显示「元数据」标题 + 状态 / 可见性 / 时效 chip",
+            text1.indexOf("元数据") >= 0 && text1.indexOf("完成") >= 0 && text1.indexOf("公开") >= 0,
+            text1.slice(0, 80));
+        ok("只读卡片：显示 AI 标题、标签、短摘要，不显示长摘要与问答（默认收起）",
+            text1.indexOf(item.titles[0]) >= 0 && text1.indexOf("#" + item.tags[0]) >= 0 &&
+            text1.indexOf(String(snap.AI_summary_short).slice(0, 8)) >= 0 &&
+            !(snap.AI_summary_long && text1.indexOf(String(snap.AI_summary_long).slice(0, 12)) >= 0));
+        ok("默认收起时有「展开」「编辑」按钮",
+            findAll(host, "qf-meta-btn").map((b) => b.textContent).indexOf("展开") >= 0 &&
+            findAll(host, "qf-meta-btn").map((b) => b.textContent).indexOf("编辑") >= 0);
+
+        /* 展开：长字段出现，记住偏好 */
+        findAll(host, "qf-meta-btn").find((b) => b.textContent === "展开").click();
+        ok("点「展开」：settings.metaCardOpen 翻成 true，长摘要 / 问答开始显示",
+            plugin.settings.metaCardOpen === true &&
+            host.textContent.indexOf("长摘要") >= 0 && host.textContent.indexOf("问答") >= 0);
+        plugin.settings.metaCardOpen = false;
+        card.renderView();
+
+        /* 编辑态 */
+        findAll(host, "qf-meta-btn").find((b) => b.textContent === "编辑").click();
+        ok("点「编辑」：进入编辑态，14 个控件齐全（含 AI_qa 多行框）",
+            card.editing === true && Object.keys(card.controls).length === 14 && !!card.controls.AI_qa);
+        ok("编辑控件预填当前值（标签以逗号串、状态用 select）",
+            card.controls.status.value === (snap.status || "") &&
+            String(card.controls.token_count.value) === String(snap.token_count) &&
+            card.controls.AI_tags.value === (Array.isArray(snap.AI_tags) ? snap.AI_tags.join(", ") : ""));
+        ok("编辑态里刷新（元数据重读等）不会冲掉正在编辑的表单",
+            (() => { const before = card.controls; card.sync(); return card.controls === before && card.editing === true; })());
+
+        /* 改值保存 */
+        card.controls.status.value = "undone";
+        card.controls.AI_tags.value = "#新标签1, 新标签2";
+        card.controls.AI_summary_short.value = "卡片里改的摘要";
+        card.controls.AI_technical_depth.value = "55";
+        card.controls.AI_qa.value = "专家: 问\n\n答: 答";
+        await card.saveEdit();
+        const metaWritten = JSON.parse(String(vault._adapterWrites.get(P.metaPathFor(item.path)) || "null"));
+        ok("保存：写进 files/metadata.json（不是 md），状态 / 标签 / 摘要 / 深度 / 问答都对",
+            !!metaWritten && metaWritten.status === "undone" &&
+            JSON.stringify(metaWritten.AI_tags) === JSON.stringify(["新标签1", "新标签2"]) &&
+            metaWritten.AI_summary_short === "卡片里改的摘要" && metaWritten.AI_technical_depth === 55 &&
+            metaWritten.AI_qa === "专家: 问\n\n答: 答",
+            metaWritten ? JSON.stringify(metaWritten.AI_tags) : "没写入");
+        ok("保存后内存表同步、退出编辑态、卡片切回只读并显示新值",
+            plugin.metaOf(item.file).status === "undone" && card.editing === false &&
+            host.textContent.indexOf("未完成") >= 0 && host.textContent.indexOf("#新标签1") >= 0 &&
+            host.textContent.indexOf("卡片里改的摘要") >= 0);
+        ok("保存没动 md 本体（md 里依然没有 frontmatter）",
+            fs.readFileSync(item.file._abs, "utf8").trimStart().indexOf("---") !== 0);
+
+        /* 校验不过时不落盘 */
+        const beforeWrites = vault._adapterWrites.get(P.metaPathFor(item.path));
+        card.startEdit();
+        card.controls.updated.value = "123";
+        await card.saveEdit();
+        ok("校验不过：留在编辑态、显示错误、不写文件",
+            card.editing === true && card.errEl.textContent.indexOf("没保存") >= 0 &&
+            vault._adapterWrites.get(P.metaPathFor(item.path)) === beforeWrites,
+            card.errEl.textContent.slice(0, 60));
+        card.editing = false;
+        card.renderView();
+
+        /* 非受管文件不显示卡 */
+        const outside = index.items.find((it) => !plugin.isManaged(it.file));
+        const host2 = new FakeEl("div");
+        const view2 = { contentEl: host2, file: { path: "别的目录/x.md", extension: "md", basename: "x" }, getViewType: () => "markdown" };
+        const card2 = new P.NoteMetaCard(plugin, view2);
+        card2.sync();
+        ok("白名单外的文件：不画卡、不加宿主类", host2.children.length === 0 && !host2.classList.contains("qf-meta-host"));
+
+        /* 关掉开关：卡片销毁 */
+        plugin.settings.metaCardInNote = false;
+        card.sync();
+        ok("关掉「正文顶部显示元数据卡」：卡片移除、宿主类清掉",
+            host.children.length === 0 && !host.classList.contains("qf-meta-host"));
+        plugin.settings.metaCardInNote = true;
+        card.sync();
+        ok("重新打开开关：卡片回来", host.children[0] === card.el);
+
+        /* 清掉本轮测试写进内存的假写盘记录 */
+        vault._adapterWrites.delete(P.metaPathFor(item.path));
+        global.document.createElement = bakCreate;
     }
 
     console.log("\n" + "=".repeat(48));

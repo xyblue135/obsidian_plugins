@@ -1175,3 +1175,244 @@
     flex: 0 0 auto;
     margin-top: 0;
 }
+
+/* ==========================================================================
+   正文顶部元数据卡（4.1.0，2026-12-22）
+   4.0.0 把元数据搬出 md 后，Obsidian 自带的属性面板空了；这里在每篇白名单文章
+   的正文顶部画一张只读卡片（点「编辑」就地改 14 键，写回 files/metadata.json）。
+   宿主 .view-content 改成纵向 flex：卡片钉在顶部，下面的编辑区 / 阅读区自己滚。
+   ========================================================================== */
+
+.view-content.qf-meta-host {
+    display: flex;
+    flex-direction: column;
+}
+
+.view-content.qf-meta-host > .qf-note-meta {
+    flex: 0 0 auto;
+}
+
+.view-content.qf-meta-host > :not(.qf-note-meta) {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.qf-note-meta {
+    box-sizing: border-box;
+    width: min(var(--file-line-width, 700px), calc(100% - 32px));
+    margin: 10px auto 0;
+    padding: 8px 12px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-size: 12.5px;
+    line-height: 1.5;
+    text-align: left;
+    z-index: 2;
+}
+
+.qf-note-meta .qf-meta-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.qf-note-meta .qf-meta-kind {
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    margin-right: 2px;
+}
+
+.qf-note-meta .qf-meta-sub {
+    color: var(--text-faint);
+    font-size: 11.5px;
+}
+
+.qf-note-meta .qf-meta-chip {
+    padding: 0 6px;
+    font-size: 11.5px;
+    line-height: 18px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-primary);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.qf-note-meta .qf-meta-chip[data-state="done"],
+.qf-note-meta .qf-meta-chip[data-state="open"],
+.qf-note-meta .qf-meta-chip[data-state="fresh-fresh"] {
+    color: var(--color-green, #22a06b);
+}
+
+.qf-note-meta .qf-meta-chip[data-state="undone"] {
+    color: var(--color-red, #e5484d);
+}
+
+.qf-note-meta .qf-meta-chip[data-state="fresh-stale"] {
+    color: var(--color-yellow, #d19a00);
+}
+
+.qf-note-meta .qf-meta-chip[data-state="fresh-old"] {
+    color: var(--color-red, #e5484d);
+}
+
+.qf-note-meta .qf-meta-spacer {
+    flex: 1 1 auto;
+}
+
+.qf-note-meta .qf-meta-btn {
+    height: 22px;
+    min-height: 0;
+    padding: 0 8px;
+    font-size: 11.5px;
+    line-height: 20px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-note-meta .qf-meta-btn:hover {
+    border-color: var(--interactive-accent);
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.qf-note-meta .qf-meta-btn.mod-cta {
+    background: var(--interactive-accent);
+    border-color: var(--interactive-accent);
+    color: var(--text-on-accent);
+}
+
+.qf-note-meta .qf-meta-empty {
+    margin-top: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.qf-note-meta .qf-meta-body {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--background-modifier-border);
+}
+
+.qf-note-meta .qf-meta-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 1px 0;
+}
+
+.qf-note-meta .qf-meta-k {
+    flex: 0 0 56px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    padding-top: 1px;
+}
+
+.qf-note-meta .qf-meta-v {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.qf-note-meta .qf-meta-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+.qf-note-meta .qf-meta-tag {
+    color: var(--text-accent);
+    font-size: 11.5px;
+}
+
+.qf-note-meta .qf-meta-more {
+    margin-top: 4px;
+    color: var(--text-faint);
+    font-size: 11.5px;
+}
+
+/* 编辑态 */
+
+.qf-note-meta .qf-meta-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 6px 12px;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--background-modifier-border);
+}
+
+.qf-note-meta .qf-meta-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.qf-note-meta .qf-meta-field.is-wide {
+    grid-column: 1 / -1;
+}
+
+.qf-note-meta .qf-meta-label {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.qf-note-meta .qf-meta-input {
+    width: 100%;
+    box-sizing: border-box;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 12px;
+    line-height: 22px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    -webkit-text-fill-color: var(--text-normal);
+    box-shadow: none;
+}
+
+.qf-note-meta textarea.qf-meta-input {
+    height: auto;
+    min-height: 46px;
+    padding: 4px 6px;
+    line-height: 1.5;
+    resize: vertical;
+    font-family: inherit;
+}
+
+.qf-note-meta .qf-meta-input:focus {
+    border-color: var(--interactive-accent);
+    box-shadow: 0 0 0 1px var(--interactive-accent);
+    outline: none;
+}
+
+.qf-note-meta .qf-meta-err {
+    margin-top: 4px;
+    color: var(--text-error);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.qf-note-meta .qf-meta-err:empty {
+    display: none;
+}
+
+.qf-note-meta .qf-meta-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 6px;
+}
