@@ -247,7 +247,7 @@ const PRESET_GROUPS = [
     {
         label: "文章结构判断",
         items: [
-            { label: "缺元", token: "@缺元", hint: "AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项" },
+            { label: "缺元", token: "@缺元", hint: "10 个 AI_ 字段缺任意一项（AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa）" },
             { label: "键名错误", token: "@未知键", hint: "files/metadata.json 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
             { label: "内容校验", token: "@格式", hint: "元数据内容正则校验：14 键里有值不合规（纯本地正则，不调用 AI）" },
             { label: "名字格式", token: "@名字", hint: "md 文件名 / 所在目录名不合规：含空格、# % [ ] | ^ 等保留字符、以 . 开头/结尾、过长（>60 字）。只管结构，不改名" },
@@ -669,8 +669,13 @@ function buildImportedNote(raw, name, now, tokenOpts) {
     return { content: body.replace(/\n+$/, ""), metadata: canonicalMeta(meta) };
 }
 
-/* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
-const META_FIELDS = ["AI_title", "AI_tags", "AI_technical_depth", "AI_summary_short"];
+/* 元数据缺项（原 undone-workbench 的「完成清单」核心）：10 个 AI_ 字段缺任何一个都算缺元。
+ * 4.5.1 起从「只查 4 个核心键」放宽到全部 10 个 —— 只补了 4 项、其余 5 项还是 null 的文章照样要算缺，
+ * 否则「复制元数据补全提示词」会认为它没问题、连提示词都不给。 */
+const META_FIELDS = [
+    "AI_last_verified", "AI_title", "AI_tags", "AI_freshness", "AI_technical_depth",
+    "AI_freshness_note", "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
+];
 
 /* ---- schema 2 规范化（读 / 写 / 导入共用） ---- */
 
@@ -730,11 +735,19 @@ function canonicalMeta(raw) {
 }
 
 function missingMeta(item) {
+    /* format.empty 是 14 键体检时按「null / 空串 / 空数组 / 空对象都算空」算好的，
+     * AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa 直接看它；
+     * 4 个核心键再用解析后的字段兜一层（items 可能来自测试假数据，没挂 format）。 */
+    const empty = (item && item.format && item.format.empty) || [];
     return META_FIELDS.filter((k) => {
+        if (empty.indexOf(k) >= 0) return true;
         if (k === "AI_title") return !(item.titles && item.titles.length);
         if (k === "AI_tags") return !(item.tags && item.tags.length);
         if (k === "AI_technical_depth") return item.depth == null;
         if (k === "AI_summary_short") return !item.summary;
+        if (k === "AI_freshness") return !item.freshness;
+        if (k === "AI_freshness_note") return !item.freshNote;
+        if (k === "AI_last_verified") return !(Number(item.verified) > 0);
         return false;
     });
 }
@@ -1156,11 +1169,11 @@ class FilesDiyIndex {
                 py,
                 pyIndex: index,
             };
-            item.missing = missingMeta(item);
             /* 14 键格式体检（纯本地正则）：@格式 / @缺键 两个筛选与「格式校验」报告共用这一份结果，
-             * 面板和报告永远不会各说各话。 */
+             * 面板和报告永远不会各说各话。先算 format，missingMeta 要用它的 empty 清单。 */
             item.format = formatIssues(fm);
             item.formatBad = hasFormatProblem(item.format);
+            item.missing = missingMeta(item);
             /* 名字格式：md 文件名 + 所在路径每一层目录名（白名单根不查），与元数据校验分开装 */
             item.nameIssues = pathNameIssues(rel, roots);
             item.nameBad = !!(item.nameIssues.fail.length || item.nameIssues.warn.length);
@@ -1852,7 +1865,7 @@ function buildMetaFixPrompt(index, target, opts) {
     const parts = [
         "你是我的 Obsidian 笔记库的「元数据补全」助手。我的库由 00_xyblue135-files-diy 插件管理：" +
         "每篇文章一个目录（「名字/名字.md」），元数据单独存在同目录的「files/metadata.json」里。" +
-        "下面是插件在这个路径下体检出来的问题，请逐篇把它们修好。",
+        "下面是插件在这个路径下体检出来的问题，请逐篇把它们修好，并把清单里每篇的 10 个 AI_ 字段全都写齐/更新（见硬规则 5）。",
         "",
         "【范围】",
         "- 库根：" + (root || "（未提供；下面路径都相对库根）"),
@@ -1878,21 +1891,28 @@ function buildMetaFixPrompt(index, target, opts) {
         "   - AI_summary_long: 字符串，≤300 字",
         "   - AI_take: 字符串，≤200 字；不要带「AI 锐评」前缀",
         "   - AI_qa: 数组 [{ \"q\": \"问题\", \"a\": \"回答\" }]，至少 1 组",
-        "3. 空值写 null 或省略这个键，不要写空字符串。",
-        "4. 已经合规的字段不要动；不要改 status / visibility / updated，除非下面「按问题怎么修」明确要求。",
-        "5. 写出来的必须是合法 JSON（无注释、无尾逗号）；多出来的未知键按下面规则处理。",
+        "3. 空值写 null，不要写空字符串；但**只有下面「空壳」允许留 null**。",
+        "4. 只冻结 4 个工作流键：status、visibility、updated、token_count 一律保持原值，不要改（token_count 插件会按正文自动重算）。",
+        "5. **其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准**：AI_last_verified、AI_title、AI_tags、AI_freshness、" +
+        "AI_technical_depth、AI_freshness_note、AI_summary_short、AI_summary_long、AI_take、AI_qa ——",
+        "   - 现在是 null / 缺失的：必须通读正文补上，不能放着不管；",
+        "   - 已有值但和正文不符、或明显是旧内容 / 占位 / 太敷衍的：按正文改成准确的；",
+        "   - 已有值且仍准确的：保留原值，不用重写；",
+        "   - **不要因为「这篇不缺元」或「只缺 4 个核心键」就把 AI_last_verified / AI_freshness_note / AI_summary_long / AI_take / AI_qa 留成 null**——它们同样是交付内容。",
+        "   - AI_last_verified 每次复核都写成你收到提示词当天的日期（ISO 8601 带 +08:00，如 \"2026-12-23T01:30:00.000+08:00\"），不要留空、不要写未来时间。",
+        "6. 写出来的必须是合法 JSON（无注释、无尾逗号）；多出来的未知键按下面规则处理。",
         "",
         "【按问题怎么修】",
-        "- 缺元（AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项）：通读全文再补缺的那几项，别只看文件名；不缺的别顺手改。",
+        "- 缺元（10 个 AI_ 字段缺任意一项，清单里已列出缺哪几个）：通读全文把缺的逐项补齐，别只看文件名；AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa 缺一不可（按硬规则 5，10 个字段全部写齐）。",
         "- 键名错误（清单里带「疑似」的未知键）：把错键改成对应的标准键，值带过去；标准键已有合规值就保留合规值，两边都有信息就合并。看不出对应哪个标准键的：不要删，原样留着并在回报里说明。",
         "- 内容校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
         "- 名字格式：文件名 / 目录名含空格、保留字符或过长 —— 只给建议，**不要自动改名、不要移动文件**。",
         "- 异名：文件名 ≠ 所在文件夹名 —— 只报告，**不要自动移动**。",
-        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，只修其它类别。",
-        "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note，AI_last_verified 改成今天（ISO 8601，+08:00）。",
-        "- 空壳（token_count < 50，正文几乎为空）：**不要凭空编正文或摘要**；只修能确定的（拼错的键等），生成类字段保持原样，并在回报里注明「空壳，等作者补正文」。",
+        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，但其余 10 个 AI_ 字段照常按硬规则 5 补全 / 更新。",
+        "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note；10 个 AI_ 字段全部按最新正文再核一遍（含 AI_last_verified 写今天）。",
+        "- 空壳（token_count < 50，正文几乎为空）：**不要凭空编正文或摘要**；可以按文件名 / 目录名给出 AI_title（以及确实能确定的信息），AI_summary_short / AI_summary_long / AI_take / AI_qa 保持 null，并在回报里注明「空壳，等作者补正文」。",
         "",
-        "【改完回报】每篇一行：<md 相对库根路径> → 已改：… ｜ 未改：…（原因）",
+        "【改完回报】每篇一行：<md 相对库根路径> → 已改：…（逐项列出 10 个 AI_ 字段里写/改了什么，带条数）｜ 未改：status / visibility / updated / token_count（保持原值）＋其它没动的原因",
         "",
         "【问题清单】",
         rows.length ? listLines.join("\n") : "（无：该范围内所有文章都通过了这 8 类体检）",

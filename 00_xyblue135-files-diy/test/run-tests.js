@@ -1101,8 +1101,9 @@ function textOf(el) {
         ok("索引里带 missing 缺项清单",
             index.items.every((x) => Array.isArray(x.missing)) && miss.length > 0,
             miss.length + " 篇缺元数据");
-        ok("缺项名只来自 4 个白名单字段",
-            miss.every((x) => x.missing.every((k) => META.indexOf(k) >= 0)),
+        ok("缺项名只来自 10 个 AI_ 字段（4.5.1 起放宽：NULL 的 AI_qa / AI_take 等也算缺元）",
+            META.length === 10 && miss.every((x) => x.missing.every((k) => META.indexOf(k) >= 0)) &&
+            META.indexOf("AI_qa") >= 0 && META.indexOf("AI_last_verified") >= 0,
             META.join(" / "));
         const rMiss = index.search("@缺元");
         ok("@缺元 只返回缺项的笔记",
@@ -2717,10 +2718,30 @@ function textOf(el) {
             t.indexOf("14 键") >= 0 && t.indexOf("不要给 .md 加 frontmatter") >= 0 &&
             t.indexOf("AI_title: 字符串数组") >= 0 && t.indexOf("AI_freshness:") >= 0 && t.indexOf("AI_qa: 数组") >= 0);
         ok("提示词带「按问题怎么修」（8 类都有）",
-            ["- 缺元（AI_title", "- 键名错误（清单里带「疑似」的未知键）", "- 内容校验：", "- 名字格式：",
+            ["- 缺元（10 个 AI_ 字段缺任意一项", "- 键名错误（清单里带「疑似」的未知键）", "- 内容校验：", "- 名字格式：",
                 "- 异名：文件名 ≠ 所在文件夹名", "- 未完成（status: undone）：",
                 "- 内容过期需复核（AI_freshness 是 partial / stale）", "- 空壳（token_count < 50"]
                 .every((k) => t.indexOf(k) >= 0), "");
+        /* 4.5.1：只冻结 4 个工作流键，10 个 AI_ 字段必须全部写齐（不能只补缺的 4 个核心键） */
+        ok("硬规则：冻结的只有 status / visibility / updated / token_count",
+            t.indexOf("只冻结 4 个工作流键：status、visibility、updated、token_count") >= 0,
+            "");
+        ok("硬规则：清单里每篇的 10 个 AI_ 字段都要写齐（逐个列全）",
+            t.indexOf("其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准") >= 0 &&
+            ["AI_last_verified", "AI_title", "AI_tags", "AI_freshness", "AI_technical_depth",
+                "AI_freshness_note", "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa"]
+                .every((k) => t.indexOf(k) >= 0) &&
+            t.indexOf("不要因为「这篇不缺元」") >= 0,
+            "");
+        ok("缺元的修法不再写「不缺的别顺手改」，改成 10 个 AI_ 字段缺一不可",
+            t.indexOf("不缺的别顺手改") < 0 && t.indexOf("清单里已列出缺哪几个") >= 0 &&
+            t.indexOf("AI_qa 缺一不可（按硬规则 5，10 个字段全部写齐）") >= 0, "");
+        ok("AI_last_verified 要求写当天（+08:00），未完成 / 过期两类的修法同步放宽",
+            t.indexOf("AI_last_verified 每次复核都写成你收到提示词当天的日期") >= 0 &&
+            t.indexOf("但其余 10 个 AI_ 字段照常按硬规则 5 补全 / 更新") >= 0 &&
+            t.indexOf("10 个 AI_ 字段全部按最新正文再核一遍") >= 0, "");
+        ok("开头就点明「把清单里每篇的 10 个 AI_ 字段全都写齐」",
+            t.indexOf("并把清单里每篇的 10 个 AI_ 字段全都写齐/更新") >= 0, "");
         ok("问题清单只列有问题的文章（干净的那篇不在）",
             t.indexOf("缺元文章.md") >= 0 && t.indexOf("错名.md") >= 0 && t.indexOf("另一个名字.md") >= 0 &&
             t.indexOf("干净.md") < 0 && t.indexOf("别处.md") < 0);
