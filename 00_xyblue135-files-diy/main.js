@@ -210,8 +210,8 @@ const DONE_KEYS = ["done", "undone"];
 const VIS_KEYS = ["open", "unopen"];
 const STATUS_KEYS = DONE_KEYS.concat(VIS_KEYS);   // 兼容旧引用
 const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unopen: "私密" };
-/* 时效三档：2026-12-08 起元数据里就是纯文本，不再带灯 */
-const FRESH_LABEL = { fresh: "可用", stale: "部分可用", old: "不可用" };
+/* 时效三档：schema 2 存枚举 fresh / partial / stale，界面显示中文 */
+const FRESH_LABEL = { fresh: "可用", partial: "部分可用", stale: "不可用" };
 
 /* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
  * 一键只看一项：点按钮会换掉其它 @ 条件（想组合就自己手打「@undone @缺元」），
@@ -249,9 +249,39 @@ const PRESETS = PRESET_GROUPS.reduce((all, g) => all.concat(g.items), []);
 /* 按钮之间不再按「槽位」替换（见 applyPreset：点一下就把所有 @ 换掉），
  * 所以这里不需要 SLOT_PATTERNS —— 手打的多个 @ 一律 AND，交给用户自己决定。 */
 
-/* 元数据里的时间是 17 位 yyyyMMddHHmmssSSS 字符串（updated / AI_last_verified） */
+/* 元数据里的时间：schema 2（2026-12-22）起是 ISO 8601 带时区，
+ * 如 2026-07-31T23:56:38.416+08:00。老数据（17 位 yyyyMMddHHmmssSSS）仍能读，
+ * 写盘一律写 ISO —— JSON 没有 YAML 的隐式类型问题，ISO 带时区不会有歧义。 */
+const ISO_STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\+08:00|Z)$/;
+
+function isIsoStamp(v) {
+    return typeof v === "string" && ISO_STAMP_RE.test(v) && isFinite(Date.parse(v));
+}
+
+/* Date -> 本地时区的 ISO 8601（带毫秒与偏移，如 2026-12-22T21:43:52.000+08:00） */
+function isoOf(d) {
+    const t = d || new Date();
+    const p = (n, w) => String(n).padStart(w || 2, "0");
+    const off = -t.getTimezoneOffset();
+    const sign = off >= 0 ? "+" : "-";
+    const abs = Math.abs(off);
+    return t.getFullYear() + "-" + p(t.getMonth() + 1) + "-" + p(t.getDate()) +
+        "T" + p(t.getHours()) + ":" + p(t.getMinutes()) + ":" + p(t.getSeconds()) +
+        "." + p(t.getMilliseconds(), 3) + sign + p(Math.floor(abs / 60)) + ":" + p(abs % 60);
+}
+
+function isIntValue(v) {
+    return typeof v === "number" && Number.isInteger(v);
+}
+
 function parseStamp(v) {
     const s = String(v == null ? "" : v).trim();
+    if (!s) return 0;
+    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+        const ms = Date.parse(s);
+        return isFinite(ms) && ms > 0 ? ms : 0;
+    }
+    /* 旧 17 位时间戳兼容 */
     if (!/^\d{14,17}$/.test(s)) return 0;
     const t = new Date(
         +s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8),
@@ -268,20 +298,139 @@ function fmtDate(ms) {
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
-/* AI_freshness 归一化成三档：可用 / 部分可用 / 不可用。
- * 2026-12-08 起库里是纯文本；旧笔记可能还留着「🟢 仍可用」这类带灯写法，一并兼容。
- * 注意「不可用」含子串「可用」，所以语义档必须先判，不能靠 includes。 */
+/* AI_freshness 归一化成三档枚举：fresh 可用 / partial 部分可用 / stale 不可用。
+ * schema 2 只写枚举；读的时候兼容老中文（可用 / 部分可用 / 不可用 / 仍可用）
+ * 和更早的带灯写法（🟢 仍可用 等）。「不可用」含子串「可用」，必须先判再匹配。 */
 function normalizeFreshness(v) {
     const s = String(v == null ? "" : v).trim();
     if (!s) return "";
-    if (s === "不可用") return "old";
-    if (s === "部分可用") return "stale";
+    if (s === "fresh" || s === "partial" || s === "stale") return s;
+    if (s === "不可用") return "stale";
+    if (s === "部分可用") return "partial";
     if (s === "可用") return "fresh";
     /* 旧格式兜底 */
-    if (/🔴/.test(s) || /主体过时|高度过时|严重过时|不可用/.test(s)) return "old";
-    if (/🟡/.test(s) || /部分过时|局部过时|部分可用/.test(s)) return "stale";
+    if (/🔴/.test(s) || /主体过时|高度过时|严重过时|不可用/.test(s)) return "stale";
+    if (/🟡/.test(s) || /部分过时|局部过时|部分可用/.test(s)) return "partial";
     if (/🟢/.test(s) || /仍可用|仍然可用|未过时/.test(s)) return "fresh";
     return "";
+}
+
+/* ---- schema 2 的结构化字段（2026-12-22）----
+ * 以前为了塞进 md 的 YAML，长字段都挤成一个字符串再靠中文标记人工分隔；
+ * 搬进 JSON 后直接用原生结构：标题是字符串数组、标签是字符串数组、问答是 [{q, a}]。
+ * 下面这些 helper 读取端一律「新结构优先、老格式兜底」，写盘只写新结构。 */
+
+/* AI_title：schema 2 = ["标题A", "标题B"]；老格式是「《A》《B》」单字符串。
+ * 返回干净的字符串数组（去空、去重、书名号剥离）。 */
+function titleItems(v) {
+    if (v == null) return [];
+    let items;
+    if (Array.isArray(v)) {
+        items = v.map((x) => String(x == null ? "" : x).trim());
+    } else {
+        const s = String(v).trim();
+        if (!s) return [];
+        const found = [];
+        const re = /《([^》]+)》/g;
+        let m;
+        while ((m = re.exec(s)) !== null) {
+            const t = m[1].trim();
+            if (t) found.push(t);
+        }
+        const rest = s.replace(/《[^》]*》/g, "").trim();
+        items = found.length && !rest ? found : [s];
+    }
+    const out = [];
+    for (let x of items) {
+        x = String(x == null ? "" : x).trim();
+        if (x && out.indexOf(x) < 0) out.push(x);
+    }
+    return out;
+}
+
+/* AI_tags 单项规整：去掉前导 #（只去开头，C# 这种尾部的 # 保留）、空白换成 - */
+function normalizeTag(s) {
+    return String(s == null ? "" : s).trim().replace(/^#+/, "").trim().replace(/\s+/g, "-");
+}
+
+/* AI_tags：schema 2 = ["Agent-Loop", "C#"]；字符串（逗号 / 换行分隔）也收。
+ * 去空、去重保序。 */
+function tagItems(v) {
+    const parts = Array.isArray(v) ? v : (v == null ? [] : String(v).split(/[,，\n]/));
+    const out = [];
+    for (const p of parts) {
+        const t = normalizeTag(p);
+        if (t && out.indexOf(t) < 0) out.push(t);
+    }
+    return out;
+}
+
+/* AI_take：schema 2 只存点评正文；老数据开头的固定前缀在读取时脱掉，
+ * 展示端自己加「AI 锐评（仅供参考）」的提示。 */
+const TAKE_PREFIX = "【AI锐评 仅供参考 可能出错】";
+function takeText(v) {
+    let s = String(v == null ? "" : v).replace(/\r\n?/g, "\n").trim();
+    if (s.indexOf(TAKE_PREFIX) === 0) s = s.slice(TAKE_PREFIX.length).replace(/^\n+/, "").trim();
+    return s;
+}
+
+/* AI_qa：schema 2 = [{ q: "问题", a: "回答" }, ...]；
+ * 老格式是一整段文字：「专家:\n问题\n\n答:\n回答」可以连着好几组。
+ * 这里按行扫描两种标记（问 / Q / 专家 与 答 / A），两种格式都能吃。
+ * legacy=true 时对「整块只有问题没有答:」的老数据做兜底：首行当问题，其余当回答。 */
+function parseQaText(raw, legacy) {
+    const s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n").trim();
+    if (!s) return [];
+    const out = [];
+    let cur = null;
+    let mode = "";
+    const flush = () => {
+        if (!cur) return;
+        let q = cur.q.join("\n").trim();
+        let a = cur.a.join("\n").trim();
+        if (legacy && !a) {
+            const lines = q.split("\n");
+            if (lines.length > 1) {
+                q = lines.shift().trim();
+                a = lines.join("\n").trim();
+            }
+        }
+        if (q || a) out.push({ q, a });
+        cur = null;
+        mode = "";
+    };
+    for (const line of s.split("\n")) {
+        const qm = /^[ \t]*(?:专家|问|Q)[ \t]*[:：][ \t]*(.*)$/.exec(line);
+        const am = /^[ \t]*(?:答|A)[ \t]*[:：][ \t]*(.*)$/.exec(line);
+        if (qm) { flush(); cur = { q: [qm[1]], a: [] }; mode = "q"; continue; }
+        if (am && cur && mode === "q") { cur.a.push(am[1]); mode = "a"; continue; }
+        if (am && !cur) { cur = { q: [], a: [am[1]] }; mode = "a"; continue; }
+        if (!cur) { cur = { q: [], a: [] }; mode = "q"; }
+        cur[mode].push(line);
+    }
+    flush();
+    return out;
+}
+
+/* 任意形态的 AI_qa -> [{q, a}] */
+function qaPairs(v) {
+    if (Array.isArray(v)) {
+        const out = [];
+        for (const it of v) {
+            if (!it || typeof it !== "object" || Array.isArray(it)) continue;
+            const q = String(it.q == null ? "" : it.q).trim();
+            const a = String(it.a == null ? "" : it.a).trim();
+            if (q || a) out.push({ q, a });
+        }
+        return out;
+    }
+    if (v == null) return [];
+    return parseQaText(v, true);
+}
+
+/* 只读展示用：把 [{q, a}] 拼成「问：…\n答：…」多块文本 */
+function qaText(pairs) {
+    return qaPairs(pairs).map((p) => "问：" + p.q + "\n答：" + p.a).join("\n\n");
 }
 
 function numOf(v) {
@@ -293,7 +442,7 @@ function numOf(v) {
  * 库里的结构是「分类/文章名/文章名.md」，所以新笔记不能直接落在分类目录下，
  * 得自带一层同名目录，否则树里它会和别的笔记挤在同一层、压平规则也认不出来。 */
 
-/* 时间戳：17 位 yyyyMMddHHmmssSSS（和库内 created / updated 同格式） */
+/* 旧版 17 位时间戳 yyyyMMddHHmmssSSS：schema 2 起只用于读老数据 / 测试兼容，写盘用 isoOf() */
 function stamp17(d) {
     const t = d || new Date();
     const p = (n, w) => String(n).padStart(w || 2, "0");
@@ -346,7 +495,9 @@ async function readMetadataFile(vault, notePath) {
         }
         if (raw == null) return null;
         const data = JSON.parse(String(raw));
-        return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+        /* 读出即规范化（旧格式 / 外来写法在内存里升级成 schema 2，不写盘）：
+         * 索引、面板、编辑表单永远只面对一种形状。 */
+        return data && typeof data === "object" && !Array.isArray(data) ? canonicalMeta(data) : null;
     } catch (e) {
         return null;
     }
@@ -370,8 +521,8 @@ async function writeMetadataFile(vault, notePath, data) {
 
 /* 元数据模板：14 键，写进 同目录/files/metadata.json（2026-12-22 起文章 md 不再带 frontmatter）。
  * 4 个工作流键 + 10 个 AI 键。AI 键一律 null，等 AI 生成逐个填；
- * 不再写 created：库里时间口径统一用 updated（17 位时间戳），多一个 created 只会两边打架。
- * NOTE_TEMPLATE_KEYS 保留成文本形态，只是给设置页展示模板用。 */
+ * 不再写 created：库里时间口径统一用 updated（ISO 8601），多一个 created 只会两边打架。
+ * NOTE_TEMPLATE_KEYS 保留成文本形态，只是给设置页展示模板（schema 2 的结构见 README）。 */
 const NOTE_TEMPLATE_KEYS = [
     "status: undone",
     "visibility: unopen",
@@ -394,7 +545,7 @@ function newNoteMetadata(now) {
     return {
         status: "undone",
         visibility: "unopen",
-        updated: stamp17(now),
+        updated: isoOf(now),
         token_count: 0,
         AI_last_verified: null,
         AI_title: null,
@@ -476,34 +627,74 @@ function buildImportedNote(raw, name, now, tokenOpts) {
     }
     body = body.replace(/^\n+/, "");
     if (!String(body).trim()) {
-        return { content: "", metadata: newNoteMetadata(now) };
+        return { content: "", metadata: canonicalMeta(newNoteMetadata(now)) };
     }
     const tokens = estimateTokens(analyzeBody(body), tokenOpts || { unified: 0.55 });
     if (meta.token_count == null || meta.token_count === "" || Number(meta.token_count) === 0) {
         meta.token_count = tokens;
     }
-    return { content: body.replace(/\n+$/, ""), metadata: meta };
+    /* 外来 md 的旧写法（《A》《B》标题、专家/答 问答串、中文时效、17 位时间…）一律升级成 schema 2 */
+    return { content: body.replace(/\n+$/, ""), metadata: canonicalMeta(meta) };
 }
 
 /* 元数据缺项（原 undone-workbench 的「完成清单」核心）：只查四件最影响检索的事 */
 const META_FIELDS = ["AI_title", "AI_tags", "AI_technical_depth", "AI_summary_short"];
 
-/* AI_title 值 → 标题列表。
- * 2026-12-09 起 AI_title 从 YAML 列表改成「《A》《B》《C》」单字符串（书名号做自然分隔，
- * 不再用数组，避免空数组在 Obsidian Properties 显示空白、List 编辑体验差等兼容性问题）。
- * 这里统一拆解，同时兼容迁移残留的数组写法与不带书名号的裸字符串。 */
-function titleItems(v) {
-    if (Array.isArray(v)) return v.map((s) => String(s == null ? "" : s).trim()).filter(Boolean);
-    const s = String(v == null ? "" : v).trim();
-    if (!s) return [];
-    const m = [];
-    const re = /《([^》]+)》/g;
-    let x;
-    while ((x = re.exec(s)) !== null) {
-        const t = x[1].trim();
-        if (t) m.push(t);
+/* ---- schema 2 规范化（读 / 写 / 导入共用） ---- */
+
+/* 任意形态的元数据对象 -> schema 2（14 键固定顺序，未知键原样接在后面）。
+ * 幂等：规范化过的对象再规范化一遍，字节级不变。 */
+function canonicalMeta(raw) {
+    const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const str = (v) => {
+        if (v == null) return null;
+        const t = String(v).replace(/\r\n?/g, "\n").trim();
+        return t === "" ? null : t;
+    };
+    const numOr = (v, dflt) => {
+        if (v == null || v === "") return dflt;
+        if (typeof v === "number" && isFinite(v)) return v;
+        const t = String(v).trim();
+        if (/^-?\d+$/.test(t)) return Number(t);
+        if (/^-?\d+\.\d+$/.test(t)) return Number(t);
+        return v;
+    };
+    const stamp = (v) => {
+        const t = str(v);
+        if (t == null) return null;
+        if (/^\d{14,17}$/.test(t)) {
+            const ms = parseStamp(t);
+            return ms ? isoOf(new Date(ms)) : t;
+        }
+        return t;
+    };
+    const titles = titleItems(src.AI_title);
+    const tags = tagItems(src.AI_tags);
+    const qas = qaPairs(src.AI_qa);
+    const fresh = normalizeFreshness(src.AI_freshness);
+    const out = {
+        status: str(src.status) || "",
+        visibility: str(src.visibility) || "",
+        updated: stamp(src.updated),
+        token_count: numOr(src.token_count, 0),
+        AI_last_verified: stamp(src.AI_last_verified),
+        AI_title: titles.length ? titles : null,
+        AI_tags: tags.length ? tags : null,
+        AI_freshness: fresh || str(src.AI_freshness),
+        AI_technical_depth: numOr(src.AI_technical_depth, null),
+        AI_freshness_note: str(src.AI_freshness_note),
+        AI_summary_short: str(src.AI_summary_short),
+        AI_summary_long: str(src.AI_summary_long),
+        AI_take: takeText(src.AI_take) || null,
+        AI_qa: qas.length ? qas : null,
+    };
+    /* 缺失的 token_count 不凭空补：recountFile 依赖「没有这个键就不写盘」的旧语义；
+     * 新建/导入路径本来就会带上 token_count，只有手写残缺文件才会走到这里。 */
+    if (!Object.prototype.hasOwnProperty.call(src, "token_count")) delete out.token_count;
+    for (const k of Object.keys(src)) {
+        if (!(k in out)) out[k] = src[k];
     }
-    return m.length ? m : [s];
+    return out;
 }
 
 function missingMeta(item) {
@@ -531,85 +722,127 @@ const FORMAT_KEYS = [
     "AI_freshness_note", "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
 ];
 
-/* 值是数组时按「每项一行」拼成文本再校验 —— 和 metadata-ai 的「格式校验目标」一致：
- * AI_tags 是数组，其余都是标量（多行块标量按原样保留换行）。 */
+/* 把任意值变成可读文本（只用于超长警告的字数统计与报错展示）：
+ * 数组按行拼；问答对象拼成「问题\n回答」。 */
 function asFormatText(v) {
     if (v == null) return "";
-    if (Array.isArray(v)) return v.map((x) => String(x == null ? "" : x).trim()).filter(Boolean).join("\n");
+    if (Array.isArray(v)) {
+        return v.map((x) => {
+            if (x && typeof x === "object") return [x.q, x.a].filter((y) => y != null).join("\n");
+            return String(x == null ? "" : x).trim();
+        }).filter(Boolean).join("\n");
+    }
     return String(v);
 }
 
 function isBlankValue(v) {
     if (v == null) return true;
-    if (Array.isArray(v)) return v.filter((x) => String(x == null ? "" : x).trim()).length === 0;
+    if (Array.isArray(v)) return v.length === 0;
+    if (typeof v === "object") return Object.keys(v).length === 0;
     return String(v).trim() === "";
 }
 
-/* check 返回空串 = 合规，返回文案 = 不合规；warn 只在合规时才看 */
+/* 校验规则（schema 2，2026-12-22）：
+ * 结构化字段按 JSON 原生结构判（标题/标签是数组、问答是 [{q,a}]、时效是枚举、
+ * 时间是 ISO 8601、数字是 JSON number），不再先拼成文本再用正则猜。
+ * check(raw, text) 返回空串 = 合规，返回文案 = 不合规；warn 只在合规时才看。 */
 const FORMAT_RULES = {
     status: {
         target: "done / undone",
-        check: (t) => (/^(done|undone)$/.test(t) ? "" : "只能是 done 或 undone"),
+        check: (v) => (/^(done|undone)$/.test(String(v).trim()) ? "" : "只能是 done 或 undone"),
     },
     visibility: {
         target: "open / unopen",
-        check: (t) => (/^(open|unopen)$/.test(t) ? "" : "只能是 open 或 unopen"),
+        check: (v) => (/^(open|unopen)$/.test(String(v).trim()) ? "" : "只能是 open 或 unopen"),
     },
     updated: {
-        target: "17 位时间戳",
-        check: (t) => (/^\d{17}$/.test(t) ? "" : "要 17 位 yyyyMMddHHmmssSSS"),
+        target: "ISO 8601（+08:00）",
+        check: (v) => (isIsoStamp(v) ? "" : "要 ISO 8601，如 2026-12-22T21:43:52.000+08:00"),
     },
     token_count: {
         target: "非负整数",
-        check: (t) => (/^\d+$/.test(t) ? "" : "要非负整数"),
+        check: (v) => (isIntValue(v) && v >= 0 ? "" : "要非负整数（JSON 数字）"),
     },
     AI_last_verified: {
-        target: "17 位时间戳",
-        check: (t) => (/^\d{17}$/.test(t) ? "" : "要 17 位 yyyyMMddHHmmssSSS"),
+        target: "ISO 8601（+08:00）",
+        check: (v) => (isIsoStamp(v) ? "" : "要 ISO 8601，如 2026-10-29T04:38:25.878+08:00"),
     },
     AI_title: {
-        target: "单行《A》《B》",
-        /* 单行非空即可：不强制《》包裹，否则和用户自己的标题写法冲突，会系统性误报 */
-        check: (t) => (t.indexOf("\n") < 0 ? "" : "必须单行，多个标题用《》相邻拼接"),
+        target: '字符串数组 ["标题A", "标题B"]',
+        check: (v) => {
+            if (!Array.isArray(v)) return '要字符串数组，如 ["标题A", "标题B"]';
+            if (!v.length) return "至少 1 个标题";
+            for (const x of v) {
+                if (typeof x !== "string" || !x.trim()) return "每项都要是非空字符串";
+                if (/[\r\n]/.test(x)) return "每个标题必须单行";
+            }
+            if (new Set(v).size !== v.length) return "标题重复";
+            return "";
+        },
     },
     AI_tags: {
-        target: "1~7 个标签",
-        check: (t) => {
-            const n = t ? t.split("\n").filter((x) => x.trim()).length : 0;
-            if (n < 1) return "至少 1 个标签";
-            if (n > 7) return "最多 7 个，现在 " + n + " 个";
+        target: "1~7 个标签（无空格、不带前导 #）",
+        check: (v) => {
+            if (!Array.isArray(v)) return "要字符串数组，如 [\"Agent-Loop\", \"RAG\"]";
+            if (!v.length) return "至少 1 个标签";
+            if (v.length > 7) return "最多 7 个，现在 " + v.length + " 个";
+            const seen = new Set();
+            for (const x of v) {
+                if (typeof x !== "string" || !x.trim()) return "每项都要是非空字符串";
+                if (/\s/.test(x)) return "标签不能含空格（用 - 连接）：" + x;
+                if (/^#/.test(x)) return "标签不用写前导 #：" + x;
+                if (seen.has(x)) return "标签重复：" + x;
+                seen.add(x);
+            }
             return "";
         },
     },
     AI_freshness: {
-        target: "可用 / 部分可用 / 不可用",
-        /* 「仍可用」是库里的历史写法，一并认；带 🟢🔴🟡 的一律算错（灯由面板自己画） */
-        check: (t) => (/^(可用|部分可用|不可用|仍可用)$/.test(t) ? "" : "只能是 可用 / 部分可用 / 不可用，且不带灯"),
+        target: "fresh / partial / stale",
+        check: (v) => (/^(fresh|partial|stale)$/.test(String(v).trim())
+            ? "" : "只能是 fresh（可用）/ partial（部分可用）/ stale（不可用）"),
     },
     AI_technical_depth: {
         target: "0~100 的整数",
-        check: (t) => (/^(100|[1-9]?\d)$/.test(t) ? "" : "要 0~100 的整数"),
+        check: (v) => (isIntValue(v) && v >= 0 && v <= 100 ? "" : "要 0~100 的整数（JSON 数字）"),
     },
     AI_freshness_note: {
         target: "≤300 字",
-        warn: (t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
+        check: (v) => (typeof v === "string" ? "" : "要字符串"),
+        warn: (v, t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
     },
     AI_summary_short: {
         target: "≤100 字",
-        warn: (t) => (t.length > 100 ? "超过 100 字（" + t.length + "）" : ""),
+        check: (v) => (typeof v === "string" ? "" : "要字符串"),
+        warn: (v, t) => (t.length > 100 ? "超过 100 字（" + t.length + "）" : ""),
     },
     AI_summary_long: {
         target: "≤300 字",
-        warn: (t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
+        check: (v) => (typeof v === "string" ? "" : "要字符串"),
+        warn: (v, t) => (t.length > 300 ? "超过 300 字（" + t.length + "）" : ""),
     },
     AI_take: {
-        target: "≤200 字",
-        warn: (t) => (t.length > 200 ? "超过 200 字（" + t.length + "）" : ""),
+        target: "≤200 字（不带固定前缀）",
+        check: (v) => {
+            if (typeof v !== "string") return "要字符串";
+            if (v.indexOf(TAKE_PREFIX) === 0) return "不要带【AI锐评…】前缀（前缀由界面加）";
+            return "";
+        },
+        warn: (v, t) => (t.length > 200 ? "超过 200 字（" + t.length + "）" : ""),
     },
     AI_qa: {
-        target: "专家: / 答:",
-        /* 库里 745 篇都是「专家:\n问题\n\n答:\n回答」，不认 Q:/A: 那种写法 */
-        check: (t) => (/^专家[:：]/.test(t) && /^答[:：]/m.test(t) ? "" : "结构要「专家: 问题」+ 一行「答: 回答」"),
+        target: "[{ q, a }]",
+        check: (v) => {
+            if (!Array.isArray(v)) return '要 [{ q, a }] 数组';
+            if (!v.length) return "至少 1 组问答";
+            for (let i = 0; i < v.length; i++) {
+                const it = v[i];
+                if (!it || typeof it !== "object" || Array.isArray(it)) return "第 " + (i + 1) + " 组要是 { q, a } 对象";
+                if (typeof it.q !== "string" || !it.q.trim()) return "第 " + (i + 1) + " 组缺问题（q）";
+                if (typeof it.a !== "string" || !it.a.trim()) return "第 " + (i + 1) + " 组缺回答（a）";
+            }
+            return "";
+        },
     },
 };
 
@@ -685,12 +918,12 @@ function formatIssues(fm) {
         const rule = FORMAT_RULES[key];
         if (!rule) continue;
         const text = asFormatText(raw);
-        const why = rule.check ? rule.check(text) : "";
+        const why = rule.check ? rule.check(raw, text) : "";
         if (why) {
             out.fail.push({ key, why });
             continue;
         }
-        const warn = rule.warn ? rule.warn(text) : "";
+        const warn = rule.warn ? rule.warn(raw, text) : "";
         if (warn) out.warn.push({ key, why: warn });
     }
     return out;
@@ -849,11 +1082,11 @@ class FilesDiyIndex {
                 || (app.metadataCache.getFileCache(file) || {}).frontmatter || {};
             const name = file.basename;
             const { py, index } = buildPy(name);
-            /* AI_title 2026-12-09 起是「《A》《B》《C》」单字符串（书名号自然分隔），
-             * titleItems 拆出每个书名号内容；title = 主标题（第一个），titles 全留着给搜索和悬停用。 */
+            /* schema 2：AI_title 是字符串数组，title = 主标题（第一个），titles 全留着给搜索和悬停用；
+             * AI_tags 也已规整成无空格数组（老的白名单外 frontmatter 里的 tags 一并兜底）。 */
             const titles = titleItems(fm.AI_title);
             const title = titles[0] || "";
-            const tags = Array.isArray(fm.AI_tags) ? fm.AI_tags.map(String) : (fm.tags ? String(fm.tags).split(/[,\s]+/).filter(Boolean) : []);
+            const tags = tagItems(fm.AI_tags != null ? fm.AI_tags : fm.tags);
             const status = String(fm.status || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
             const vis = String(fm.visibility || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
             const mtime = (file.stat && file.stat.mtime) || 0;
@@ -991,11 +1224,11 @@ class FilesDiyIndex {
                 if (VIS_KEYS.indexOf(v) >= 0) { out.vis.push(v); continue; }
                 if (v === "private" || v === "priv") { out.vis.push("unopen"); continue; }
                 if (v === "public" || v === "pub") { out.vis.push("open"); continue; }
-                if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["stale", "old"] }); continue; }
-                if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
+                if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["partial", "stale"] }); continue; }
+                if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
                 if (v === "新" || v === "fresh" || v === "可用") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
-                if (v === "部分可用" || v === "part") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
-                if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["old"] }); continue; }
+                if (v === "部分可用" || v === "part" || v === "partial") { out.flags.push({ type: "fresh", any: ["partial"] }); continue; }
+                if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
                 /* 元数据是否齐全：原来只有「待完成工作台」会告诉你差哪几项，现在一个条件就筛出来 */
                 if (v === "缺元" || v === "缺元数据" || v === "缺" || v === "nometa") { out.flags.push({ type: "missing" }); continue; }
                 if (v === "全元" || v === "元数据齐全" || v === "hasmeta") { out.flags.push({ type: "complete" }); continue; }
@@ -3555,14 +3788,14 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("格式校验：巡检一次")
-            .setDesc("检查白名单内全部笔记的 14 个字段：键在不在、值空不空、格式对不对（路径 / 时间戳 / 取值范围 / 问答结构）、有没有超长。只报告，不调用 AI，不改任何文件。")
+            .setDesc("检查白名单内全部笔记的 14 个字段：键在不在、值空不空、格式对不对（数组结构 / ISO 时间 / 枚举取值范围 / 问答 [{q,a}]）、有没有超长。只报告，不调用 AI，不改任何文件。")
             .addButton((b) => b.setButtonText("巡检").onClick(() => this.plugin.openFormatReport()));
 
         new obsidian_1.Setting(containerEl)
             .setName("模板字段一览")
-            .setDesc("与面板筛选、格式校验用的是同一份键表；改模板只改代码里的 NOTE_TEMPLATE_KEYS，避免两处定义打架。")
+            .setDesc("与面板筛选、格式校验用的是同一份键表；schema 2 里 AI_title / AI_tags 是数组、AI_qa 是 [{q,a}]、时间是 ISO 8601、时效是 fresh/partial/stale。")
             .addTextArea((t) => {
-                t.setValue(NOTE_TEMPLATE_KEYS.join("\n").replace("{{timestamp}}", "(17 位时间戳)"));
+                t.setValue(NOTE_TEMPLATE_KEYS.join("\n").replace("{{timestamp}}", "(ISO 8601 时间戳)"));
                 t.inputEl.rows = 15;
                 t.inputEl.readOnly = true;
             });
@@ -3654,7 +3887,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示更新时间")
-            .setDesc("files/metadata.json 里的 updated（17 位时间戳，显示成 2026-12-08；没有就用文件修改时间）。" +
+            .setDesc("files/metadata.json 里的 updated（ISO 8601 时间，显示成 2026-12-08；没有就用文件修改时间）。" +
                 "和其他两项一样只在第二行出现。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.showUpdated)
@@ -3704,20 +3937,27 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 const META_CARD_SETTING = "metaCardInNote";
 
 const META_EDIT_FIELDS = [
-    { key: "status", kind: "select", options: ["undone", "done"] },
-    { key: "visibility", kind: "select", options: ["unopen", "open"] },
-    { key: "updated", kind: "text" },
+    { key: "status", kind: "select", options: [{ value: "undone", label: "未完成" }, { value: "done", label: "完成" }] },
+    { key: "visibility", kind: "select", options: [{ value: "unopen", label: "私密" }, { value: "open", label: "公开" }] },
+    { key: "updated", kind: "text", hint: "ISO 8601" },
     { key: "token_count", kind: "number" },
-    { key: "AI_last_verified", kind: "text" },
-    { key: "AI_title", kind: "text" },
-    { key: "AI_tags", kind: "tags" },
-    { key: "AI_freshness", kind: "select", options: ["", "可用", "部分可用", "不可用", "仍可用"] },
+    { key: "AI_last_verified", kind: "text", hint: "ISO 8601" },
+    { key: "AI_title", kind: "lines", hint: "一行一个标题" },
+    { key: "AI_tags", kind: "tags", hint: "逗号或换行分隔；空格自动换成 -" },
+    {
+        key: "AI_freshness", kind: "select", options: [
+            { value: "", label: "—" },
+            { value: "fresh", label: "可用" },
+            { value: "partial", label: "部分可用" },
+            { value: "stale", label: "不可用" },
+        ],
+    },
     { key: "AI_technical_depth", kind: "number" },
     { key: "AI_freshness_note", kind: "textarea" },
     { key: "AI_summary_short", kind: "textarea" },
     { key: "AI_summary_long", kind: "textarea" },
-    { key: "AI_take", kind: "textarea" },
-    { key: "AI_qa", kind: "textarea" },
+    { key: "AI_take", kind: "textarea", hint: "不带【AI锐评…】前缀" },
+    { key: "AI_qa", kind: "qa", hint: "每组「问：…」+「答：…」，组间空一行" },
 ];
 
 const META_FIELD_LABELS = {
@@ -3727,38 +3967,62 @@ const META_FIELD_LABELS = {
     AI_summary_short: "短摘要", AI_summary_long: "长摘要", AI_take: "一句话点评", AI_qa: "面试问答",
 };
 
-/* 元数据对象 -> 编辑表单的原始字符串（与控件类型一致） */
+/* 元数据对象 -> 编辑表单的原始字符串（与控件类型一致）。
+ * 结构化字段转成人类可编辑的文本：标题一行一个；标签逗号分隔；
+ * 问答每组「问：… / 答：…」，组间空一行。 */
 function metaEditRaw(meta) {
     const m = meta && typeof meta === "object" ? meta : {};
     const out = {};
     for (const f of META_EDIT_FIELDS) {
         const v = m[f.key];
-        if (f.kind === "tags") out[f.key] = Array.isArray(v) ? v.join(", ") : (v == null ? "" : String(v));
+        if (f.key === "AI_tags") out[f.key] = tagItems(v).join(", ");
+        else if (f.key === "AI_title") out[f.key] = titleItems(v).join("\n");
+        else if (f.key === "AI_qa") out[f.key] = qaPairs(v).map((p) => "问：" + p.q + "\n答：" + p.a).join("\n\n");
+        else if (f.key === "AI_take") out[f.key] = takeText(v);
+        else if (f.key === "AI_freshness") out[f.key] = normalizeFreshness(v);
         else out[f.key] = v == null ? "" : String(v);
     }
     return out;
 }
 
-/* 标签输入（逗号 / 中文逗号 / 换行分隔，自动去掉 # 与空白）-> 数组；空 -> null */
+/* 标签输入（逗号 / 中文逗号 / 换行分隔）-> 规整后的数组（去前导 #、空白换 -、去重）；空 -> null */
 function parseMetaTags(raw) {
-    const list = String(raw == null ? "" : raw).split(/[,，\n]/)
-        .map((s) => s.trim().replace(/^#+/, "").trim())
-        .filter(Boolean);
+    const list = tagItems(raw);
     return list.length ? list : null;
 }
 
-/* 表单原始字符串 -> 新元数据对象。
+/* 标题输入：一行一个 -> 数组（去空去重）；空 -> null */
+function parseMetaTitles(raw) {
+    const list = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n").split("\n")
+        .map((s) => s.trim()).filter(Boolean);
+    return list.length ? Array.from(new Set(list)) : null;
+}
+
+/* 表单原始字符串 -> 新元数据对象（schema 2）。
  * 键顺序固定按 META_EDIT_FIELDS（=14 键模板）走；元数据里原有的未知键原样接在后面，不丢数据。 */
 function metaFromEditRaw(meta, raw) {
     const src = meta && typeof meta === "object" ? meta : {};
-    const val = (k) => String(raw && raw[k] != null ? raw[k] : "").trim();
+    const rawStr = (k) => String(raw && raw[k] != null ? raw[k] : "");
+    const val = (k) => rawStr(k).trim();
     const next = {};
     for (const f of META_EDIT_FIELDS) {
-        const k = f.key, t = val(k);
-        if (k === "AI_tags") next[k] = parseMetaTags(t);
-        else if (k === "token_count") next[k] = t === "" ? 0 : (/^\d+$/.test(t) ? Number(t) : t);
-        else if (k === "AI_technical_depth") next[k] = t === "" ? null : (/^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t);
-        else next[k] = t === "" ? null : t;
+        const k = f.key;
+        if (k === "AI_tags") next[k] = parseMetaTags(rawStr(k));
+        else if (k === "AI_title") next[k] = parseMetaTitles(rawStr(k));
+        else if (k === "AI_qa") {
+            const pairs = parseQaText(rawStr(k), false).map((p) => ({ q: p.q, a: p.a }));
+            next[k] = pairs.length ? pairs : null;
+        } else if (k === "AI_take") next[k] = takeText(rawStr(k)) || null;
+        else if (k === "token_count") {
+            const t = val(k);
+            next[k] = t === "" ? 0 : (/^\d+$/.test(t) ? Number(t) : t);
+        } else if (k === "AI_technical_depth") {
+            const t = val(k);
+            next[k] = t === "" ? null : (/^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t);
+        } else {
+            const t = val(k);
+            next[k] = t === "" ? null : t;
+        }
     }
     for (const k of Object.keys(src)) {
         if (!(k in next)) next[k] = src[k];
@@ -3781,7 +4045,7 @@ function validateMetaEdit(meta) {
         }
         const rule = FORMAT_RULES[k];
         if (rule && rule.check) {
-            const msg = rule.check(text);
+            const msg = rule.check(v, text);
             if (msg) errs.push(META_FIELD_LABELS[k] + "（" + k + "）：" + msg);
         }
     }
@@ -3792,7 +4056,8 @@ function validateMetaEdit(meta) {
 function metaCardView(meta) {
     const m = meta && typeof meta === "object" ? meta : {};
     const titles = titleItems(m.AI_title);
-    const tags = Array.isArray(m.AI_tags) ? m.AI_tags.map(String).filter(Boolean) : [];
+    const tags = tagItems(m.AI_tags);
+    const pairs = qaPairs(m.AI_qa);
     return {
         status: String(m.status || "").trim().toLowerCase(),
         visibility: String(m.visibility || "").trim().toLowerCase(),
@@ -3807,8 +4072,9 @@ function metaCardView(meta) {
         tags,
         short: String(m.AI_summary_short || ""),
         summaryLong: String(m.AI_summary_long || ""),
-        take: String(m.AI_take || ""),
-        qa: String(m.AI_qa || ""),
+        take: takeText(m.AI_take),
+        qa: qaText(pairs),
+        qaPairs: pairs,
         freshNote: String(m.AI_freshness_note || "").replace(/^\|-\s*/, ""),
     };
 }
@@ -4001,7 +4267,7 @@ class NoteMetaCard {
         row("短摘要", vm.short);
         if (openAll) {
             row("长摘要", vm.summaryLong);
-            row("点评", vm.take);
+            row("AI 锐评（仅供参考）", vm.take);
             row("问答", vm.qa);
             row("时效说明", vm.freshNote);
             if (vm.verifiedRaw) row("复检", vm.verified ? fmtDate(vm.verified) + "（" + vm.verifiedRaw + "）" : vm.verifiedRaw);
@@ -4030,20 +4296,31 @@ class NoteMetaCard {
 
         const form = el.createDiv({ cls: "qf-meta-form" });
         this.controls = {};
+        const wideKinds = ["textarea", "lines", "qa"];
         for (const f of META_EDIT_FIELDS) {
-            const wrap = form.createDiv({ cls: "qf-meta-field" + (f.kind === "textarea" ? " is-wide" : "") });
-            wrap.createEl("label", { cls: "qf-meta-label", text: META_FIELD_LABELS[f.key] + " · " + f.key });
+            const wide = wideKinds.indexOf(f.kind) >= 0;
+            const wrap = form.createDiv({ cls: "qf-meta-field" + (wide ? " is-wide" : "") });
+            wrap.createEl("label", {
+                cls: "qf-meta-label",
+                text: META_FIELD_LABELS[f.key] + " · " + f.key + (f.hint ? "（" + f.hint + "）" : ""),
+            });
             const cur = this.raw[f.key] == null ? "" : String(this.raw[f.key]);
             let ctl;
             if (f.kind === "select") {
                 ctl = wrap.createEl("select", { cls: "qf-meta-input" });
                 for (const opt of f.options) {
-                    const o = ctl.createEl("option", { text: opt === "" ? "—" : opt });
-                    o.value = opt;
+                    const ov = typeof opt === "string" ? opt : opt.value;
+                    const ol = typeof opt === "string" ? (opt === "" ? "—" : opt) : opt.label;
+                    const o = ctl.createEl("option", { text: ol });
+                    o.value = ov;
                 }
                 ctl.value = cur;
-            } else if (f.kind === "textarea") {
-                ctl = wrap.createEl("textarea", { cls: "qf-meta-input", attr: { rows: String(Math.min(8, Math.max(2, cur.split("\n").length))) } });
+            } else if (wide) {
+                const minRows = f.kind === "qa" ? 4 : (f.kind === "lines" ? 2 : 2);
+                ctl = wrap.createEl("textarea", {
+                    cls: "qf-meta-input",
+                    attr: { rows: String(Math.min(f.kind === "qa" ? 14 : 8, Math.max(minRows, cur.split("\n").length))) },
+                });
                 ctl.value = cur;
             } else {
                 ctl = wrap.createEl("input", { cls: "qf-meta-input", type: f.kind === "number" ? "number" : "text" });
@@ -4381,11 +4658,13 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
     async saveNoteMetadata(file, data) {
         if (!file) return false;
         const vault = this.app.vault;
+        /* 落盘前统一规范化成 schema 2（键序 / 数组 / null），保证盘上结构永远一致 */
+        const clean = canonicalMeta(data);
         let written = false;
-        try { written = await writeMetadataFile(vault, file.path, data); } catch (e) { written = false; }
+        try { written = await writeMetadataFile(vault, file.path, clean); } catch (e) { written = false; }
         if (!written) return false;
         if (!this.metaStore) this.metaStore = new Map();
-        this.metaStore.set(file.path, data);
+        this.metaStore.set(file.path, clean);
         this.metaLoaded = true;
         if (this.index) this.index.markDirty();
         this.refreshViews();
@@ -4666,3 +4945,16 @@ module.exports.parseMetaTags = parseMetaTags;
 module.exports.validateMetaEdit = validateMetaEdit;
 module.exports.metaCardView = metaCardView;
 module.exports.META_EDIT_FIELDS = META_EDIT_FIELDS;
+/* schema 2（2026-12-22）：结构化字段 / 时间 / 规范化 */
+module.exports.canonicalMeta = canonicalMeta;
+module.exports.titleItems = titleItems;
+module.exports.tagItems = tagItems;
+module.exports.normalizeTag = normalizeTag;
+module.exports.takeText = takeText;
+module.exports.TAKE_PREFIX = TAKE_PREFIX;
+module.exports.parseQaText = parseQaText;
+module.exports.qaPairs = qaPairs;
+module.exports.qaText = qaText;
+module.exports.isoOf = isoOf;
+module.exports.parseStamp = parseStamp;
+module.exports.isIsoStamp = isIsoStamp;

@@ -80,7 +80,7 @@ function ok(name, cond, detail) {
     const items = index.items;
     ok("索引篇数 = 771（12-11 复测：768 + 之后又写了 3 篇）", items.length === 771, "实际 " + items.length);
 
-    /* 3. 用 JS 侧格式规则复算，和 pyyaml 体检对账 */
+    /* 3. 用 JS 侧格式规则复算，和 pyyaml 体检对账（schema 2：2026-12-22 迁移后） */
     const sum = { missing: 0, empty: 0, fail: 0, warn: 0 };
     for (const it of items) {
         const f = it.format || { missing: [], empty: [], fail: [], warn: [] };
@@ -89,42 +89,85 @@ function ok(name, cond, detail) {
         sum.fail += f.fail.length;
         sum.warn += f.warn.length;
     }
-    ok("格式错 fail = 0（与 pyyaml 一致）", sum.fail === 0, JSON.stringify(sum));
+    ok("格式错 fail = 0（与 verify-metadata.py 一致）", sum.fail === 0, JSON.stringify(sum));
     /* missing/empty 这两条不是「规则对不对」的断言，而是「库现在有多少洞」的快照。
-     * 数字变了说明你（或 metadata-ai）往里写/删了笔记，先跑一遍体检确认不是插件写坏，
+     * 数字变了说明你（或 AI 插件）往里写/删了笔记，先跑一遍体检确认不是插件写坏，
      * 再把这里的数改成新值 —— 不要为了让它绿而去改插件。 */
-    ok("缺键 missing = 14（快照，库里的真实遗留）", sum.missing === 14, "missing=" + sum.missing);
-    ok("空值 empty = 166（快照，库里的真实遗留）", sum.empty === 166, "empty=" + sum.empty);
+    ok("缺键 missing = 0（schema 2 迁移已补齐）", sum.missing === 0, "missing=" + sum.missing);
+    ok("空值 empty = 205（快照，库里可选字段留 null 的真实遗留）", sum.empty === 205, "empty=" + sum.empty);
     ok("超长 warn = 25", sum.warn === 25, "warn=" + sum.warn);
     ok("每篇都带 format 字段", items.every((i) => i.format), "");
+
+    /* 3b. schema 2 结构快照 */
+    const P = FilesDiyPlugin;
+    const metas = items.map((it) => plugin.metaOf(it.file));
+    ok("每篇元数据 14 键齐全且顺序与 FORMAT_KEYS 一致",
+        metas.every((m) => !!m && Object.keys(m).join(",") === P.FORMAT_KEYS.join(",")),
+        metas.filter((m) => !m || Object.keys(m).join(",") !== P.FORMAT_KEYS.join(",")).length + " 篇不符");
+    ok("canonicalMeta 对已迁移数据幂等",
+        metas.every((m) => JSON.stringify(P.canonicalMeta(m)) === JSON.stringify(m)),
+        "0 篇变化");
+    ok("updated 全部是 ISO 8601（AI_last_verified 允许 null）",
+        metas.every((m) => P.isIsoStamp(m.updated) && (m.AI_last_verified == null || P.isIsoStamp(m.AI_last_verified))),
+        metas.filter((m) => !P.isIsoStamp(m.updated)).length + " 篇 updated 异常");
+    const cntShape = { title: 0, tags: 0, qa: 0, take: 0, verified: 0 };
+    let shapeBad = 0;
+    for (const m of metas) {
+        if (m.AI_title != null) {
+            cntShape.title++;
+            if (!Array.isArray(m.AI_title) || !m.AI_title.length || m.AI_title.some((x) => typeof x !== "string" || !x)) shapeBad++;
+        }
+        if (m.AI_tags != null) {
+            cntShape.tags++;
+            if (!Array.isArray(m.AI_tags) || !m.AI_tags.length ||
+                m.AI_tags.some((x) => typeof x !== "string" || !x || /\s/.test(x) || x[0] === "#") ||
+                new Set(m.AI_tags).size !== m.AI_tags.length) shapeBad++;
+        }
+        if (m.AI_qa != null) {
+            cntShape.qa++;
+            if (!Array.isArray(m.AI_qa) || !m.AI_qa.length ||
+                m.AI_qa.some((x) => !x || typeof x.q !== "string" || !x.q || typeof x.a !== "string" || !x.a)) shapeBad++;
+        }
+        if (m.AI_take != null) {
+            cntShape.take++;
+            if (typeof m.AI_take !== "string" || m.AI_take.indexOf(P.TAKE_PREFIX) === 0) shapeBad++;
+        }
+        if (m.AI_last_verified != null) cntShape.verified++;
+        if (m.AI_technical_depth != null && !(typeof m.AI_technical_depth === "number" && m.AI_technical_depth >= 0 && m.AI_technical_depth <= 100)) shapeBad++;
+        if (typeof m.token_count !== "number" || m.token_count < 0) shapeBad++;
+    }
+    ok("AI_title / AI_tags / AI_qa 全是数组结构，AI_take 无旧前缀，标签无空白无 #",
+        shapeBad === 0 && cntShape.title === 749 && cntShape.tags === 750 &&
+        cntShape.qa === 749 && cntShape.take === 749 && cntShape.verified === 754,
+        JSON.stringify(cntShape) + " shapeBad=" + shapeBad);
+    const freshCount = { fresh: 0, partial: 0, stale: 0 };
+    let freshBad = 0;
+    for (const m of metas) {
+        if (m.AI_freshness == null) continue;
+        if (Object.prototype.hasOwnProperty.call(freshCount, m.AI_freshness)) freshCount[m.AI_freshness]++;
+        else freshBad++;
+    }
+    ok("AI_freshness 全部是 fresh / partial / stale 枚举（fresh 649 / partial 113）",
+        freshBad === 0 && freshCount.fresh === 649 && freshCount.partial === 113 && freshCount.stale === 0,
+        JSON.stringify(freshCount) + " bad=" + freshBad);
 
     /* 4. 面板筛选：@缺键 / @格式 应与上面数字自洽 */
     const nokey = index.search("@缺键").length;
     const bad = index.search("@格式").length;
-    ok("@缺键 篇数 = 27（快照）", nokey === 27, "实际 " + nokey);
+    ok("@缺键 篇数 = 29（快照：空值字段涉及的篇数）", nokey === 29, "实际 " + nokey);
     ok("@格式 筛出 0 篇", bad === 0, "实际 " + bad);
 
-    /* 未知键：真库里就两条真实遗留 ——
-     *   修改显卡型号…md 的 `visibilit`（正确键 visibility 也在，正向校验查不出来）
-     *   山药肉泥蒸蛋汤…md 的 `source` / `triage`（外来模板写的）
-     * 这两个键清掉后这条会变成 0，届时改断言。 */
+    /* 未知键：真库曾有 visibilit / source / triage；schema 2 迁移后已清零（未知键的筛选与报告
+     * 逻辑由 run-tests.js 的临时探针覆盖）。 */
     const unk = index.search("@未知键");
-    const unkKeys = unk.reduce((a, r) => a.concat(r.item.format.unknown.map((x) => x.key)), []);
-    ok("@未知键 命中 2 篇 / 3 个键（visibilit + source + triage）",
-        unk.length === 2 && unkKeys.sort().join(",") === "source,triage,visibilit",
-        unk.length + " 篇 · " + unkKeys.join(","));
-    /* 结构体检：库里约定每篇都是「名字/名字.md」。
-     * 2026-12-11 出现 1 篇异名（`机械硬盘相关快要报废了.md` 放在 `个人电脑资产记录/` 下）——
-     * 是真的异名，不是插件算错：改断言为「split + same === items.length」，这样结构表白
-     * 一篇都会被抓到，又不会因为名字对不上就红一片。 */
+    ok("@未知键 命中 0 篇（库里的拼错键已清）", unk.length === 0, unk.length + " 篇");
+    /* 结构体检：库里约定每篇都是「名字/名字.md」。 */
     const split = index.search("@异名").length;
     const same = index.search("@同名").length;
-    ok("@异名 1 / @同名 770（异名是真实遗留：机械硬盘相关快要报废了.md）",
-        split === 1 && same === 770 && split + same === items.length, split + " / " + same);
+    ok("@异名 0 / @同名 771", split === 0 && same === 771 && split + same === items.length, split + " / " + same);
 
     /* 空文件夹：树由笔记长出来，空目录必须另外从 getAllLoadedFiles 补进来。
-     * 真库当前 6 个空目录（新建笔记子目录、刚建好还没放东西的分类等），一律要能看见；
-     * 但 total 必须是 0（一个笔记都不算），且任何一个都不能是 files。 */
+     * 真库当前 7 个空目录，一律要能看见；但 total 必须是 0（一个笔记都不算），且任何一个都不能是 files。 */
     const tree = index.tree();
     const blanks = [];
     (function walk(n) {
@@ -134,7 +177,7 @@ function ok(name, cond, detail) {
             walk(k);
         }
     })(tree);
-    ok("空文件夹露出 = 6 个", blanks.length === 6,
+    ok("空文件夹露出 = 7 个", blanks.length === 7,
         "实际 " + blanks.length + (blanks.length ? "：" + blanks.map((b) => b.name).join(" / ") : ""));
     ok("空文件夹 total = 0（不冒充笔记）", blanks.every((b) => b.total === 0),
         blanks.filter((b) => b.total).map((b) => b.name + "=" + b.total).join(",") || "全是 0");
