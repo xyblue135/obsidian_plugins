@@ -33,7 +33,7 @@ function pathInWhitelist(p, roots) {
     return list.some((r) => p === r || p.indexOf(r + "/") === 0);
 }
 
-const RECENT_MAX = 40;          // 「最近打开」只留这么多条，够回看，又不至于把 data.json 撑大
+const RECENT_MAX = 40;          // 「最近打开 / 最近完成」只留这么多条，够回看，又不至于把 data.json 撑大
 
 const DEFAULT_SETTINGS = {
     whitelist: DEFAULT_WHITELIST.slice(),
@@ -151,6 +151,27 @@ function escapeHtml(s) {
     return String(s == null ? "" : s)
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/* 用一个不可见的 span 量文字像素宽（白名单面板自动定宽用）。
+ * 没有真实 layout（离线测试的假 DOM）时返回 0，调用方据此跳过。 */
+function measureTextPx(text) {
+    try {
+        if (typeof document === "undefined" || !document || !document.body || !document.createElement) return 0;
+        const el = document.createElement("span");
+        if (!el || !el.style) return 0;
+        el.style.cssText = "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;";
+        el.style.fontSize = "13px";
+        el.style.lineHeight = "1";
+        el.textContent = String(text == null ? "" : text);
+        document.body.appendChild(el);
+        const w = (el.getBoundingClientRect && el.getBoundingClientRect().width) || el.offsetWidth || 0;
+        if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el);
+        else if (el.remove) el.remove();
+        return Number(w) || 0;
+    } catch (e) {
+        return 0;
+    }
 }
 
 /* 子序列匹配：返回 {score, positions}，不匹配返回 null */
@@ -296,6 +317,17 @@ function fmtDate(ms) {
     if (isNaN(d.getTime())) return "";
     const p = (n) => (n < 10 ? "0" : "") + n;
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/* 完整时间（本地时区，精确到秒）：元数据面板的更新时间 / 复检时间用这个，
+ * 不拿 ISO 原串也不精简到只剩日期 —— 差几个小时的那批文章要能一眼看出先生后生。 */
+function fmtDateTime(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    if (isNaN(d.getTime())) return "";
+    const p = (n) => (n < 10 ? "0" : "") + n;
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+        " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
 
 /* AI_freshness 归一化成三档枚举：fresh 可用 / partial 部分可用 / stale 不可用。
@@ -1252,6 +1284,10 @@ class FilesDiyIndex {
                 if (v === "最近" || v === "最近打开" || v === "recentopen" || v === "seen") {
                     out.flags.push({ type: "recentopen" }); continue;
                 }
+                /* 近期完成的 40 篇：status = done，按 updated 倒序取前 40 */
+                if (v === "最近完成" || v === "近期完成" || v === "最近done" || v === "recentdone") {
+                    out.flags.push({ type: "recentdone" }); continue;
+                }
                 if ((m = /^(?:深|deep)(\d+)$/.exec(v))) { out.flags.push({ type: "depth", min: +m[1] }); continue; }
                 if (v === "深" || v === "deep") { out.flags.push({ type: "depth", min: 40 }); continue; }
                 if ((m = /^(?:长|long)(\d+)$/.exec(v))) { out.flags.push({ type: "size", min: +m[1] }); continue; }
@@ -1298,6 +1334,9 @@ class FilesDiyIndex {
             } else if (f.type === "recentopen") {
                 /* 只在「面板里点开过、且还在记录里」的笔记 */
                 if (!recentAt || !recentAt.has(item.path)) return false;
+            } else if (f.type === "recentdone") {
+                /* 近期完成 = 状态为 done（排序与截断 40 篇在 search 末尾做） */
+                if (item.status !== "done") return false;
             }
         }
         return true;
@@ -1426,6 +1465,7 @@ class FilesDiyIndex {
         }
         const sorter = SORTERS[parsed.sort];
         const wantsRecent = parsed.flags.some((f) => f.type === "recentopen");
+        const wantsRecentDone = parsed.flags.some((f) => f.type === "recentdone");
         if (sorter) results.sort(sorter);
         else if (wantsRecent) {
             /* 筛「最近打开」而没写 ~ 排序时，按打开时间倒序 —— 刚看过的在最前，
@@ -1433,7 +1473,13 @@ class FilesDiyIndex {
             results.sort((a, b) => (recentAt.get(b.item.path) || 0) - (recentAt.get(a.item.path) || 0)
                 || (b.item.updated - a.item.updated));
         }
+        else if (wantsRecentDone) {
+            /* 「最近完成」= done 里更新时间最新的 40 篇；updated 相同再按 mtime 兜底 */
+            results.sort((a, b) => (b.item.updated || 0) - (a.item.updated || 0)
+                || (b.item.mtime || 0) - (a.item.mtime || 0));
+        }
         else results.sort((a, b) => (b.score - a.score) || (b.item.updated - a.item.updated));
+        if (wantsRecentDone && results.length > RECENT_MAX) results.length = RECENT_MAX;
         return results;
     }
 
@@ -2081,15 +2127,23 @@ class FinderPanel {
             for (const p of g.items) this.addChip(row, p.label, p.token, p.hint);
         }
 
-        /* 第三组：最近打开。文案带条数，一眼知道记录里有多少（设了上限 40）。 */
+        /* 第三组：最近打开 + 最近完成，并排两个按钮。文案带条数，一眼知道有多少。 */
         if (this.recentEl) {
             this.recentEl.empty();
             this.recentChip = this.addChip(
                 this.recentEl,
                 this.recentLabel(),
                 "@最近",
-                "在面板里最近点开过的笔记，最多 " + RECENT_MAX + " 篇，按打开时间倒序\n"
+                "在面板里最近点开过的笔记，最多 " + RECENT_MAX + " 篇，按打开时间倒序（第一行最新）\n"
+                + "平铺显示，不显示所在目录层级\n"
                 + "只是本地使用记录（data.json），不写进笔记、不改 metadata.json"
+            );
+            this.recentDoneChip = this.addChip(
+                this.recentEl,
+                this.recentDoneLabel(),
+                "@最近完成",
+                "status 为 done 的文章，按更新时间倒序取最近 " + RECENT_MAX + " 篇（第一行最新）\n"
+                + "平铺显示，不显示所在目录层级"
             );
         }
         this.syncPresets();
@@ -2100,6 +2154,15 @@ class FinderPanel {
         const list = this.plugin.settings.recentNotes;
         const n = Array.isArray(list) ? list.length : 0;
         return n ? "最近打开 " + n : "最近打开";
+    }
+
+    /* 「最近完成 N」：done 的总数（超 40 就显示 40，和筛选出来的篇数一致） */
+    recentDoneLabel() {
+        const items = this.index.ensure().items || [];
+        let n = 0;
+        for (const it of items) if (it.status === "done") n += 1;
+        if (n > RECENT_MAX) n = RECENT_MAX;
+        return n ? "最近完成 " + n : "最近完成";
     }
 
     addChip(box, label, token, hint) {
@@ -2114,14 +2177,16 @@ class FinderPanel {
         return btn;
     }
 
-    /* 点开一篇后只改这一个按钮的字，不整条重绘 —— 点完紧接着就要在编辑器里干活 */
+    /* 点开一篇后只改按钮的字，不整条重绘 —— 点完紧接着就要在编辑器里干活 */
     updateRecentChip() {
-        const el = this.recentChip;
-        if (!el) return;
-        const s = this.recentLabel();
-        if (el.textContent === s) return;          // 没变就不碰 DOM
-        if (typeof el.setText === "function") el.setText(s);
-        else el.textContent = s;
+        const paint = (el, s) => {
+            if (!el) return;
+            if (el.textContent === s) return;          // 没变就不碰 DOM
+            if (typeof el.setText === "function") el.setText(s);
+            else el.textContent = s;
+        };
+        paint(this.recentChip, this.recentLabel());
+        paint(this.recentDoneChip, this.recentDoneLabel());
     }
 
     /* 输入框里已经有这个条件 -> 按钮点亮 */
@@ -2282,7 +2347,9 @@ class FinderPanel {
         }
 
         this.active = 0;
-        this.renderChildren(tree);
+        /* 最近打开 / 最近完成：按时间顺序平铺（第一行就是最新），不显示目录层级 */
+        if (this.filter && this.filter.flat) this.renderFlat(this.filter);
+        else this.renderChildren(tree);
         if (!this.rows.length) {
             this.body.createDiv({
                 cls: "qf-empty",
@@ -2300,6 +2367,57 @@ class FinderPanel {
         if (this.active < 0) this.active = 0;
         this.paint(!anchored);
         if (anchored) this.restoreAnchor(anchor);
+        /* 筛选条件变了 -> 把左侧栏拉到刚够显示最长标题的宽度（只放宽、不主动缩窄） */
+        this.fitPanelForFilter(q);
+    }
+
+    /* 平铺清单：只出笔记行，没有目录行、没有缩进。顺序就是 filter.list 的次序
+     * （search 已按打开时间 / updated 倒序排好，最近打开、最近完成都如此）。 */
+    renderFlat(f) {
+        for (const r of f.list || []) {
+            const item = r.item;
+            const node = { type: "note", name: item.name, relPath: item.dirRel, item, parent: null, depth: 0 };
+            this.rows.push({ kind: "note", node, el: this.noteRow(node, r.charPos), result: r });
+        }
+    }
+
+    /* 按当前筛选结果里最长的名字估算面板宽度：每次条件变化只算一次。
+     * 测不出来（无 headless 测量 / 弹窗面板）就跳过；只放宽到够用，绝不把用户拉宽的面板缩回去。 */
+    fitPanelForFilter(q) {
+        if (!q || !this.filter || !this.compact) return;
+        if (this._fitQ === q) return;
+        this._fitQ = q;
+        try {
+            let maxW = 0;
+            const seen = new Set();
+            /* 优先量「这次筛选命中的全量笔记名」（折叠态下 rows 里只有目录名），
+             * 长标题往往藏在展开后才出现的笔记行里。 */
+            const list = (this.filter.list && this.filter.list.length)
+                ? this.filter.list.map((r) => r && r.item && r.item.name)
+                : (this.rows || []).map((r) => r && r.node && (r.node.name || (r.node.item && r.node.item.name)));
+            for (const text of list) {
+                if (!text || seen.has(text)) continue;
+                seen.add(text);
+                const w = measureTextPx(text);
+                if (w > maxW) maxW = w;
+            }
+            if (!(maxW > 0)) return;
+            /* 行首：padding + 竖线栏 + 状态灯 + 时效文字 + 滚动条 留 ~110px */
+            let need = Math.ceil(maxW + 110);
+            const winW = (typeof window !== "undefined" && window.innerWidth) || 1400;
+            const cap = Math.max(280, Math.min(680, Math.floor(winW * 0.42)));
+            if (need > cap) need = cap;
+            const ws = this.app && this.app.workspace;
+            const split = ws && ws.leftSplit;
+            let el = split && (split.containerEl || split.el);
+            if ((!el || !el.style) && typeof document !== "undefined" && document && document.querySelector) {
+                el = document.querySelector(".workspace-split.mod-left-split");
+            }
+            if (!el || !el.style) return;
+            const rectW = el.getBoundingClientRect ? el.getBoundingClientRect().width : 0;
+            const cur = rectW || parseFloat(el.style.width) || 0;
+            if (need > cur + 4) el.style.width = need + "px";
+        } catch (e) { /* 真库里量不到就退回手动拖，不影响渲染 */ }
     }
 
     /* ---------- 筛选：在树上剪枝，而不是把结果摊平成列表 ----------
@@ -2376,6 +2494,9 @@ class FinderPanel {
         }
         return {
             q, total: items.length, matched, counts, open, stats, blankDirs, blanks,
+            /* 「最近打开 / 最近完成」是时间序清单：平铺，不上树、不显示所在的目录层级 */
+            flat: parsed.flags.some((f) => f.type === "recentopen" || f.type === "recentdone"),
+            list: items,
             sorter: SORTERS[parsed.sort] || null,
         };
     }
@@ -2537,46 +2658,24 @@ class FinderPanel {
 
     /* 目录行右键：只放跟「这个目录」有关的动作。
      * 「创建文件夹」放在最前 —— 它最短、最常做（建个分类再往里写），
-     * 和「新建笔记」挨着，建完立刻能在树上看到那一行。 */
+     * 和「创建笔记」挨着，建完立刻能在树上看到那一行。
+     * 「创建笔记 - 附带元数据模板」写全：建的时候顺手落 14 键 metadata.json，不是空壳。 */
     folderMenu(e, node) {
         e.preventDefault();
         const rel = node.relPath || "";
         const menu = new obsidian_1.Menu();
         menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus")
             .onClick(() => this.openFolderBar(rel)));
-        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
+        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus")
             .onClick(() => this.openNewBar(rel)));
-        /* 紧挨着「新建笔记」：不确定该放哪时，先要一份可复制的结构 + 提示词，
+        /* 紧挨着「创建笔记」：不确定该放哪时，先要一份可复制的结构 + 提示词，
          * 库外问完 AI 再把路径粘回来（插件本身不联网）。 */
-        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
+        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
             .onClick(() => this.openAiSuggest()));
+        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open")
+            .onClick(() => this.openFolderLocation(rel)));
         menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2")
             .onClick(() => this.confirmDeleteFolder(node)));
-        menu.showAtMouseEvent(e);
-    }
-
-    /* 笔记行右键：和目录行同一套动作，只是「删除」针对这篇；
-     * 「创建文件夹」落在它所在的分类（和「新建笔记」同一个落点）。 */
-    noteMenu(e, item) {
-        e.preventDefault();
-        const parent = this.newNoteParentOf(item);
-        const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus")
-            .onClick(() => this.openFolderBar(parent)));
-        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
-            .onClick(() => this.openNewBar(parent)));
-        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
-            .onClick(() => this.openAiSuggest()));
-        menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
-            .onClick(() => this.confirmDeleteNote(item)));
-        /* 复制出来喂给 AI 用：写「未完成」和「需复核」的文章时，最常见的下一步
-         * 就是把它整篇贴进网页版 AI。含元数据 = 让 AI 看到 status / 标签 / 摘要，
-         * 更能判断该补什么；不含 = 只给正文，省 token、也避免 AI 被旧摘要带偏。 */
-        menu.addSeparator();
-        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy")
-            .onClick(() => this.copyArticle(item, true)));
-        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy")
-            .onClick(() => this.copyArticle(item, false)));
         menu.showAtMouseEvent(e);
     }
 
@@ -2587,15 +2686,38 @@ class FinderPanel {
         if (e && e.preventDefault) e.preventDefault();
         const menu = new obsidian_1.Menu();
         menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus").setDisabled(true));
-        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus").setDisabled(true));
-        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
+        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus").setDisabled(true));
+        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
             .onClick(() => this.openAiSuggest()));
+        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open").setDisabled(true));
         menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2").setDisabled(true));
         menu.addSeparator();
         menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy").setDisabled(true));
         menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy").setDisabled(true));
         menu.showAtMouseEvent(e);
         return menu;
+    }
+
+    /* 右键「打开文件夹位置」：目录 -> 打开该目录；笔记 -> 打开它所在目录（文章目录）。
+     * Electron 的 shell.openPath 需要绝对路径，库根从 vault.adapter.getBasePath() 取。 */
+    openFolderLocation(relPath) {
+        const rel = String(relPath || "").replace(/^\/+|\/+$/g, "");
+        let full = rel;
+        try {
+            const adapter = this.app && this.app.vault && this.app.vault.adapter;
+            const base = adapter && typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "";
+            if (base) full = base.replace(/[\\/]+$/, "") + (rel ? "/" + rel : "");
+            const req = (typeof require === "function" && require) ||
+                (typeof window !== "undefined" && window.require) || null;
+            const electron = req ? req("electron") : null;
+            const shell = electron && electron.shell;
+            if (shell && typeof shell.openPath === "function") {
+                Promise.resolve(shell.openPath(full)).catch(() => { });
+                return true;
+            }
+        } catch (e) { /* 非桌面 / 没有 electron：下面给提示 */ }
+        new obsidian_1.Notice("打不开文件夹：" + full);
+        return false;
     }
 
     /* 收口行：目录组末尾的一条细线，从该目录的箭头中线往右拉到面板边缘，
@@ -2905,15 +3027,17 @@ class FinderPanel {
         if (row.el.createSpan) row.el.createSpan({ cls: "qf-recent-dot", attr: { title: "最近打开" } });
     }
 
-    /* 笔记行右键：同样只有两项。
-     * 「新建笔记」落在这一篇的上一级（分类），不会落进文章目录里再套一层。 */
+    /* 笔记行右键：创建笔记落在这一篇的上一级（分类），不会落进文章目录里再套一层；
+     * 「打开文件夹位置」打开的是这篇笔记自己的目录（文章目录）。 */
     noteMenu(e, item) {
         e.preventDefault();
         const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("新建笔记").setIcon("file-plus")
+        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus")
             .onClick(() => this.openNewBar(this.newNoteParentOf(item))));
-        menu.addItem((i) => i.setTitle("新建笔记 · 让 AI 建议目录").setIcon("sparkles")
+        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
             .onClick(() => this.openAiSuggest()));
+        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open")
+            .onClick(() => this.openFolderLocation(item.dirRel || "")));
         menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
             .onClick(() => this.confirmDeleteNote(item)));
         /* 复制出来喂给 AI 用：写「未完成」和「需复核」的文章时，最常见的下一步
@@ -4229,7 +4353,7 @@ class NoteMetaCard {
         if (vm.freshness) badge(FRESH_LABEL[vm.freshness] || String(vm.freshness), "fresh-" + vm.freshness);
         if (vm.depth != null) badge("深度 " + vm.depth);
         if (vm.tokens != null) badge("token " + vm.tokens);
-        if (vm.updated) badge("更新 " + fmtDate(vm.updated));
+        if (vm.updated) badge("更新 " + fmtDateTime(vm.updated));
 
         head.createDiv({ cls: "qf-meta-spacer" });
         const btnExpand = head.createEl("button", { cls: "qf-meta-btn", text: openAll ? "收起" : "展开" });
@@ -4257,7 +4381,12 @@ class NoteMetaCard {
             r.createSpan({ cls: "qf-meta-k", text: label });
             r.createSpan({ cls: "qf-meta-v", text });
         };
-        row("标题", vm.titles.join(" · "));
+        /* 时间放最前面（复检 / 更新时间是文章新鲜度的第一判断依据，不该压在底部）；
+         * 一律显示完整本地时间 YYYY-MM-DD HH:mm:ss，不显示 ISO 原串也不只留日期。 */
+        row("更新时间", vm.updated ? fmtDateTime(vm.updated) : vm.updatedRaw);
+        row("复检", vm.verified ? fmtDateTime(vm.verified) : vm.verifiedRaw);
+        /* AI_title：候选标题每个占一行（qf-meta-v 本来就是 pre-wrap） */
+        row("标题", vm.titles.join("\n"));
         if (vm.tags.length) {
             const r = body.createDiv({ cls: "qf-meta-row" });
             r.createSpan({ cls: "qf-meta-k", text: "标签" });
@@ -4270,8 +4399,6 @@ class NoteMetaCard {
             row("AI 锐评（仅供参考）", vm.take);
             row("问答", vm.qa);
             row("时效说明", vm.freshNote);
-            if (vm.verifiedRaw) row("复检", vm.verified ? fmtDate(vm.verified) + "（" + vm.verifiedRaw + "）" : vm.verifiedRaw);
-            if (vm.updatedRaw) row("更新时间", vm.updatedRaw);
         } else if (vm.qa || vm.take || vm.summaryLong || vm.freshNote) {
             el.createDiv({ cls: "qf-meta-more", text: "… 还有长摘要 / 点评 / 问答 / 时效说明，点「展开」" });
         }
@@ -4958,3 +5085,4 @@ module.exports.qaText = qaText;
 module.exports.isoOf = isoOf;
 module.exports.parseStamp = parseStamp;
 module.exports.isIsoStamp = isIsoStamp;
+module.exports.fmtDateTime = fmtDateTime;

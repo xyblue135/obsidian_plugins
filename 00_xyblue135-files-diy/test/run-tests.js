@@ -875,12 +875,13 @@ function textOf(el) {
 
         panel.input.value = "";
         panel.render();
-        ok("命令条渲染出按钮（8 个条件 + 第三行的最近打开）",
-            panel.chips.length === PRESETS.length + 1, panel.chips.length + " 个");
+        ok("命令条渲染出按钮（8 个条件 + 第三行的最近打开 / 最近完成）",
+            panel.chips.length === PRESETS.length + 2, panel.chips.length + " 个");
         const labels = panel.chips.map((c) => c.el.textContent);
-        ok("按钮文案与配置一致（条件按 PRESETS 顺序，最后是最近打开）",
+        ok("按钮文案与配置一致（条件按 PRESETS 顺序，最后是最近打开 + 最近完成）",
             labels.slice(0, PRESETS.length).join(",") === PRESETS.map((p) => p.label).join(",") &&
-            /^最近打开/.test(labels[PRESETS.length] || ""),
+            /^最近打开/.test(labels[PRESETS.length] || "") &&
+            /^最近完成/.test(labels[PRESETS.length + 1] || ""),
             labels.join(" "));
         /* 分组标题真的画出来了：两个 qf-preset-head */
         const heads = [];
@@ -1264,8 +1265,8 @@ function textOf(el) {
             folderRow.el.dispatch("contextmenu", { preventDefault() { } });
             const menu = harness.Menu.last;
             const titles = (menu && menu.items || []).map((i) => i._title || "");
-            ok("目录行右键菜单里有「新建笔记」", titles.indexOf("新建笔记") >= 0, titles.join(" | "));
-            const newItem = (menu && menu.items || []).find((i) => i._title === "新建笔记");
+            ok("目录行右键菜单里有「创建笔记 - 附带元数据模板」", titles.indexOf("创建笔记 - 附带元数据模板") >= 0, titles.join(" | "));
+            const newItem = (menu && menu.items || []).find((i) => i._title === "创建笔记 - 附带元数据模板");
             if (newItem && newItem._fn) {
                 newItem._fn();
                 ok("右键新建指向被点的那个目录",
@@ -1307,10 +1308,11 @@ function textOf(el) {
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nItems = ((harness.Menu.last || {}).items || []);
             const nTitles = nItems.map((i) => i._title || "");
-            ok("笔记行右键：新建 / AI 建议目录 / 删除 / 分隔线 / 复制文章两项",
-                nTitles.length === 6 && nTitles[0] === "新建笔记" &&
-                /AI/.test(nTitles[1]) && nTitles[2] === "删除笔记" && nTitles[3] === "" &&
-                nTitles[4] === "复制文章（含元数据）" && nTitles[5] === "复制文章（不含元数据）",
+            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项",
+                nTitles.length === 7 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
+                /AI/.test(nTitles[1]) && nTitles[2] === "打开文件夹位置" &&
+                nTitles[3] === "删除笔记" && nTitles[4] === "" &&
+                nTitles[5] === "复制文章（含元数据）" && nTitles[6] === "复制文章（不含元数据）",
                 nTitles.join(" | "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
@@ -1353,9 +1355,9 @@ function textOf(el) {
             const fRow = panel.rows.find((r) => r.kind === "folder");
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("目录行右键四项：创建文件夹 / 新建笔记 / 让 AI 建议目录 / 删除目录",
-                fTitles.length === 4 && fTitles[0] === "创建文件夹" && fTitles[1] === "新建笔记" &&
-                /AI/.test(fTitles[2]) && fTitles[3] === "删除目录",
+            ok("目录行右键五项：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录",
+                fTitles.length === 5 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
+                /AI/.test(fTitles[2]) && fTitles[3] === "打开文件夹位置" && fTitles[4] === "删除目录",
                 fTitles.join(" | "));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制/.test(t)), fTitles.join(" | "));
@@ -1857,21 +1859,47 @@ function textOf(el) {
             index.parseQuery("@最近打开").flags[0].type === "recentopen" &&
             index.parseQuery("@seen").flags[0].type === "recentopen");
 
-        /* 面板：第二排按钮 */
+        /* 面板：第二排按钮（最近打开 + 最近完成） */
         panel.input.value = "";
         panel.render();
         const bar = panel.recentEl;
-        ok("第二排只有一个「最近打开」按钮",
-            !!bar && bar.children.length === 1 && /^最近打开/.test(bar.children[0].textContent),
-            bar ? bar.children[0].textContent : "无");
+        ok("第二排有两个按钮：最近打开 / 最近完成",
+            !!bar && bar.children.length === 2 &&
+            /^最近打开/.test(bar.children[0].textContent) && /^最近完成/.test(bar.children[1].textContent),
+            bar ? bar.children.map((c) => c.textContent).join(" | ") : "无");
         ok("按钮文案带记录条数", /3$/.test(bar.children[0].textContent), bar.children[0].textContent);
         bar.children[0].dispatch("click");
         ok("点「最近打开」= 填入 @最近 并只剩这 3 篇",
             panel.input.value === "@最近" && panel.filter && panel.filter.total === 3,
             JSON.stringify(panel.input.value) + " / " + (panel.filter && panel.filter.total));
-        ok("点「最近打开」默认展开命中目录（点一下就能看到是哪几篇）",
-            panel.filter.open.size > 0 && panel.rows.some((r) => r.kind === "note"),
-            "展开 " + panel.filter.open.size + " 个目录 / " + panel.rows.length + " 行");
+        ok("「最近打开」平铺显示：全是笔记行、不出现目录行，顺序 = 打开时间倒序（第一行最新）",
+            panel.rows.length === 3 && panel.rows.every((r) => r.kind === "note") &&
+            panel.rows[0].node.item.path === paths[3] &&
+            panel.rows[1].node.item.path === paths[5] &&
+            panel.rows[2].node.item.path === paths[7] &&
+            panel.rows.every((r) => r.node.depth === 0),
+            panel.rows.map((r) => r.node.item && r.node.item.path.split("/").pop()).join(" > ")
+            + " / kinds=" + panel.rows.map((r) => r.kind).join(","));
+
+        /* 最近完成：只取 done、按 updated 倒序、最多 40 篇；同样平铺 */
+        const doneRes = index.search("@最近完成");
+        const doneTotal = index.items.filter((i) => i.status === "done").length;
+        ok("@最近完成 只返回 done", doneRes.length > 0 && doneRes.every((r) => r.item.status === "done"),
+            doneRes.length + " 篇");
+        ok("@最近完成 按 updated 倒序（第一行最新）",
+            doneRes.every((r, i) => i === 0 || (doneRes[i - 1].item.updated || 0) >= (r.item.updated || 0)),
+            doneRes.slice(0, 3).map((r) => new Date(r.item.updated).toISOString()).join(" > "));
+        ok("@最近完成 最多 " + MAX + " 篇（本篇数 = min(" + MAX + ", done 总数 " + doneTotal + ")）",
+            doneRes.length === Math.min(MAX, doneTotal), doneRes.length + " 篇");
+        ok("@最近完成 / @recentdone 同义",
+            index.parseQuery("@最近完成").flags[0].type === "recentdone" &&
+            index.parseQuery("@recentdone").flags[0].type === "recentdone");
+        bar.children[1].dispatch("click");
+        ok("点「最近完成」= 填入 @最近完成，平铺只出 done 笔记行",
+            panel.input.value === "@最近完成" && panel.filter && panel.filter.total === doneRes.length &&
+            panel.rows.length === doneRes.length && panel.rows.every((r) => r.kind === "note" && r.node.item.status === "done") &&
+            panel.rows.every((r, i) => r.node.item.path === doneRes[i].item.path),
+            JSON.stringify(panel.input.value) + " / " + panel.rows.length + " 行");
 
         /* 标记：重绘时记录里的行带方块 */
         panel.input.value = "";
@@ -1897,6 +1925,52 @@ function textOf(el) {
             fresh.el.hasClass("is-recent") && fresh.el.children.some((c) => c.hasClass("qf-recent-dot")));
         ok("第二排按钮的字跟着变成 1", /1$/.test(panel.recentEl.children[0].textContent),
             panel.recentEl.children[0].textContent);
+
+        /* 自动放宽：筛选条件变化时按最长标题把左侧栏拉到够用（只放宽，不缩窄） */
+        {
+            const bakDoc = global.document;
+            const bakInner = global.innerWidth;
+            global.innerWidth = 1400;
+            global.document = {
+                createElement: () => ({
+                    style: {}, textContent: "",
+                    getBoundingClientRect() { return { width: String(this.textContent || "").length * 14 }; },
+                    remove() { },
+                }),
+                body: { appendChild() { } },
+                querySelector: () => null,
+            };
+            const container = { style: {}, getBoundingClientRect() { return { width: parseFloat(this.style.width) || 300 }; } };
+            const bakSplit = app.workspace.leftSplit;
+            app.workspace.leftSplit = { containerEl: container };
+            try {
+                const longestPath = paths.slice().sort((a, b) =>
+                    b.split("/").pop().length - a.split("/").pop().length)[0];
+                plugin.settings.recentNotes = [{ path: longestPath, t: 5000 }];
+                panel._fitQ = "";
+                panel.input.value = "@最近";
+                panel.render();
+                const w = parseFloat(container.style.width) || 0;
+                const longest = longestPath.split("/").pop().length - 3; // 去掉 .md
+                const cap = Math.max(280, Math.min(680, Math.floor(1400 * 0.42)));
+                const exp = Math.min(cap, Math.ceil(longest * 14 + 110));
+                ok("筛选变化时自动把左侧栏放宽到够显示最长标题（只放宽不缩窄）",
+                    exp > 300 && w === exp,
+                    "宽度 " + w + "px / 期望 " + exp + "px（最长标题约 " + longest + " 字）");
+                /* 已经够宽 -> 不再改 */
+                container.style.width = "600px";
+                panel._fitQ = "";
+                panel.input.value = "@最近完成";
+                panel.render();
+                ok("已经够宽时不会被缩窄/乱改",
+                    String(container.style.width) === "600px" || parseFloat(container.style.width) >= 600,
+                    container.style.width);
+            } finally {
+                app.workspace.leftSplit = bakSplit;
+                global.document = bakDoc;
+                global.innerWidth = bakInner;
+            }
+        }
 
         plugin.settings.recentNotes = [];
         panel.input.value = "";
@@ -2097,12 +2171,12 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：6 项（创建文件夹置灰 + 一条分隔线）",
-            titles.join("|") === "创建文件夹|新建笔记|新建笔记 · 让 AI 建议目录|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
+        ok("空白右键：7 项（创建文件夹等置灰 + 一条分隔线）",
+            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("只有「让 AI 建议目录」可点，其余五项置灰（含创建文件夹：空白处没有落点）",
-            dis.length === 5 && dis.indexOf("创建文件夹") >= 0 && !dis.some((t) => /AI/.test(t)),
+        ok("只有「让 AI 建议目录」可点，其余六项置灰（含创建文件夹：空白处没有落点）",
+            dis.length === 6 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 && !dis.some((t) => /AI/.test(t)),
             "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
             menu.items.filter((i) => i._disabled).every((i) => !i._fn));
@@ -2453,6 +2527,29 @@ function textOf(el) {
             text1.indexOf(item.titles[0]) >= 0 && text1.indexOf("#" + item.tags[0]) >= 0 &&
             text1.indexOf(String(snap.AI_summary_short).slice(0, 8)) >= 0 &&
             !(snap.AI_summary_long && text1.indexOf(String(snap.AI_summary_long).slice(0, 12)) >= 0));
+        /* 4.4.0：更新时间 / 复检提到最上面、完整时间、AI_title 换行 */
+        const metaRows = findAll(host, "qf-meta-row").map((r) => ({
+            k: (findAll(r, "qf-meta-k")[0] || {}).textContent || "",
+            v: (findAll(r, "qf-meta-v")[0] || {}).textContent || "",
+        }));
+        const rowLabels = metaRows.map((r) => r.k);
+        ok("元数据卡：更新时间 / 复检排在最上面（在标题 / 标签 / 短摘要之前）",
+            metaRows[0] && metaRows[0].k === "更新时间" &&
+            rowLabels.indexOf("标题") > 0 && rowLabels.indexOf("标签") > 0 && rowLabels.indexOf("短摘要") > 0 &&
+            (!snap.AI_last_verified || metaRows[1].k === "复检"),
+            rowLabels.join(" / "));
+        const updatedRow = metaRows.find((r) => r.k === "更新时间");
+        const verifiedRow = metaRows.find((r) => r.k === "复检");
+        ok("元数据卡：更新时间 / 复检显示完整时间（YYYY-MM-DD HH:mm:ss，不是 ISO 原串）",
+            !!updatedRow && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(updatedRow.v) &&
+            (!verifiedRow || /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(verifiedRow.v)),
+            JSON.stringify([updatedRow && updatedRow.v, verifiedRow && verifiedRow.v]));
+        const titleRow = metaRows.find((r) => r.k === "标题");
+        ok("元数据卡：AI_title 每个标题一行（不再用 · 连成一串）",
+            !!titleRow && titleRow.v.indexOf((snap.AI_title && snap.AI_title[0]) || item.titles[0]) >= 0 &&
+            (snap.AI_title.length > 1 ? titleRow.v.indexOf(snap.AI_title[1]) > titleRow.v.indexOf(snap.AI_title[0]) &&
+                titleRow.v.indexOf("\n") >= 0 : true) && titleRow.v.indexOf(" · ") < 0,
+            JSON.stringify(titleRow && titleRow.v));
         ok("默认收起时有「展开」「编辑」按钮",
             findAll(host, "qf-meta-btn").map((b) => b.textContent).indexOf("展开") >= 0 &&
             findAll(host, "qf-meta-btn").map((b) => b.textContent).indexOf("编辑") >= 0);
