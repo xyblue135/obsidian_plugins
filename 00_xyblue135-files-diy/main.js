@@ -1768,6 +1768,139 @@ function resolveDirAgainst(path, allDirs) {
     }
     return { path: out.join("/"), fixes };
 }
+
+/* ---------------- 元数据补全提示词（右键「复制元数据补全提示词」） ----------------
+ * 跟「AI 建议目录」同一个思路：插件**不联网、不调模型**，只把一段可复制文本拼好 ——
+ *   「这一路径下体检出来的问题清单 + schema 2 口径 + 按问题怎么修」，
+ * 用户自己复制走，交给能读写库的 AI（agent）去改 files/metadata.json。
+ *
+ * 检测口径与面板上那 8 个条件按钮严格一致（面板报什么这里就列什么，不另搞一套）：
+ *   文章结构判断：缺元(@缺元) / 键名错误(@未知键) / 内容校验(@格式) / 名字格式(@名字) / 异名(@异名)
+ *   文章内容判断：未完成(@undone) / 内容过期需复核(@过时) / 空壳(@空)
+ * 一个路径下可能几十篇有问题，所以清单紧凑（每篇几行），不带正文 —— AI 自己会去读文件。 */
+
+const META_FIX_KINDS = ["缺元", "键名错误", "内容校验", "名字格式", "异名", "未完成", "内容过期需复核", "空壳"];
+
+/* 单篇笔记 -> 问题行（没有问题时返回空数组）。行首就是类别名，统计与清单共用。 */
+function metaFixIssues(item) {
+    const it = item || {};
+    const fmt = it.format || {};
+    const out = [];
+    if (it.missing && it.missing.length) out.push("缺元：" + it.missing.join("、"));
+    if (fmt.unknown && fmt.unknown.length) {
+        out.push("键名错误：" + fmt.unknown.map((u) => (u.near ? u.key + "（疑似 " + u.near + "）" : u.key)).join("、"));
+    }
+    if (fmt.fail && fmt.fail.length) {
+        out.push("内容校验：" + fmt.fail.map((f) => f.key + "（" + f.why + "）").join("；"));
+    }
+    let nameParts = (it.nameIssues && (it.nameIssues.fail || []).concat(it.nameIssues.warn || [])) || [];
+    /* 文章目录的目录名和笔记名通常一模一样，一条毛病会报两遍（「目录名「X」…；笔记名「X」…」）——
+     * 去掉重复的那条，只留笔记名版本。 */
+    if (nameParts.length > 1) {
+        const noteSaid = new Set(nameParts.filter((s) => s.indexOf("笔记名「") === 0)
+            .map((s) => s.replace(/^笔记名「/, "名字「")));
+        nameParts = nameParts.filter((s) => !(s.indexOf("目录名「") === 0 && noteSaid.has(s.replace(/^目录名「/, "名字「"))));
+    }
+    if (nameParts.length) out.push("名字格式：" + nameParts.join("；"));
+    if (it.dirName && it.dirName !== it.name) {
+        out.push("异名：文件名「" + it.name + "」 ≠ 文件夹名「" + it.dirName + "」");
+    }
+    if (it.status === "undone") out.push("未完成（status: undone）");
+    if (it.freshness === "partial" || it.freshness === "stale") {
+        out.push("内容过期需复核（AI_freshness: " + it.freshness + "）");
+    }
+    /* 与 @空 同口径：token_count > 50 才算不是空壳（缺 token_count 也当空壳） */
+    if (!(Number(it.tokens) > 50)) out.push("空壳（token_count: " + it.tokens + "）");
+    return out;
+}
+
+/* 拼完整提示词。target：{ kind: "folder", rel } 或 { kind: "note", rel: item.rel }。
+ * rel 是相对库根的完整路径（含白名单前缀），跟索引里的 item.rel 一致。 */
+function buildMetaFixPrompt(index, target, opts) {
+    const o = opts || {};
+    const t = target || {};
+    const kind = t.kind === "note" ? "note" : "folder";
+    const rel = String(t.rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const items = ((index && index.items) || []).filter((it) => {
+        if (kind === "note") return it.rel === rel;
+        if (!rel) return true;
+        return it.rel === rel || it.rel.indexOf(rel + "/") === 0;
+    });
+    const rows = [];
+    const counts = {};
+    for (const k of META_FIX_KINDS) counts[k] = 0;
+    for (const it of items) {
+        const issues = metaFixIssues(it);
+        if (!issues.length) continue;
+        rows.push({ rel: it.rel, issues });
+        for (const line of issues) {
+            for (const k of META_FIX_KINDS) {
+                if (line.indexOf(k) === 0) { counts[k] += 1; break; }
+            }
+        }
+    }
+    const scopeLine = kind === "note"
+        ? "单篇：" + rel
+        : (rel ? "文件夹：" + rel + "/（含子目录）" : "整个白名单");
+    const root = String(o.vaultRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const statParts = META_FIX_KINDS.filter((k) => counts[k]).map((k) => k + " " + counts[k]);
+    const listLines = [];
+    rows.forEach((r, i) => {
+        listLines.push((i + 1) + ". " + r.rel);
+        for (const line of r.issues) listLines.push("   - " + line);
+    });
+    const parts = [
+        "你是我的 Obsidian 笔记库的「元数据补全」助手。我的库由 00_xyblue135-files-diy 插件管理：" +
+        "每篇文章一个目录（「名字/名字.md」），元数据单独存在同目录的「files/metadata.json」里。" +
+        "下面是插件在这个路径下体检出来的问题，请逐篇把它们修好。",
+        "",
+        "【范围】",
+        "- 库根：" + (root || "（未提供；下面路径都相对库根）"),
+        "- 本次范围：" + scopeLine,
+        "- 范围内共 " + items.length + " 篇，其中 " + rows.length + " 篇有问题。" +
+        (rows.length ? "清单没列到的文章不要动。" : "没有问题。"),
+        "- 问题统计：" + (statParts.length ? statParts.join(" · ") : "无"),
+        "",
+        "【硬规则】",
+        "1. 元数据只写进 <文章目录>/files/metadata.json。**不要给 .md 加 frontmatter，不要改正文**。",
+        "2. metadata.json 顶层是固定的 14 键 JSON 对象（顺序照旧，不增不减）：",
+        "   - status: \"done\" | \"undone\"（工作流状态，不是 AI 内容）",
+        "   - visibility: \"open\" | \"unopen\"",
+        "   - updated: ISO 8601 带时区，如 \"2026-12-22T21:43:52.000+08:00\"",
+        "   - token_count: 非负整数",
+        "   - AI_last_verified: ISO 8601 时间（上次复核是否过时的时间）",
+        "   - AI_title: 字符串数组，≥1 条、不重复、每条单行（只写标题文字，不带书名号/列表符）",
+        "   - AI_tags: 字符串数组，1~7 个、不重复、不含空格（用 - 连接）、不带 # 前缀",
+        "   - AI_freshness: \"fresh\" | \"partial\" | \"stale\"",
+        "   - AI_technical_depth: 0~100 的整数",
+        "   - AI_freshness_note: 字符串，≤300 字",
+        "   - AI_summary_short: 字符串，≤100 字",
+        "   - AI_summary_long: 字符串，≤300 字",
+        "   - AI_take: 字符串，≤200 字；不要带「AI 锐评」前缀",
+        "   - AI_qa: 数组 [{ \"q\": \"问题\", \"a\": \"回答\" }]，至少 1 组",
+        "3. 空值写 null 或省略这个键，不要写空字符串。",
+        "4. 已经合规的字段不要动；不要改 status / visibility / updated，除非下面「按问题怎么修」明确要求。",
+        "5. 写出来的必须是合法 JSON（无注释、无尾逗号）；多出来的未知键按下面规则处理。",
+        "",
+        "【按问题怎么修】",
+        "- 缺元（AI_title / AI_tags / AI_technical_depth / AI_summary_short 缺任一项）：通读全文再补缺的那几项，别只看文件名；不缺的别顺手改。",
+        "- 键名错误（清单里带「疑似」的未知键）：把错键改成对应的标准键，值带过去；标准键已有合规值就保留合规值，两边都有信息就合并。看不出对应哪个标准键的：不要删，原样留着并在回报里说明。",
+        "- 内容校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
+        "- 名字格式：文件名 / 目录名含空格、保留字符或过长 —— 只给建议，**不要自动改名、不要移动文件**。",
+        "- 异名：文件名 ≠ 所在文件夹名 —— 只报告，**不要自动移动**。",
+        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，只修其它类别。",
+        "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note，AI_last_verified 改成今天（ISO 8601，+08:00）。",
+        "- 空壳（token_count < 50，正文几乎为空）：**不要凭空编正文或摘要**；只修能确定的（拼错的键等），生成类字段保持原样，并在回报里注明「空壳，等作者补正文」。",
+        "",
+        "【改完回报】每篇一行：<md 相对库根路径> → 已改：… ｜ 未改：…（原因）",
+        "",
+        "【问题清单】",
+        rows.length ? listLines.join("\n") : "（无：该范围内所有文章都通过了这 8 类体检）",
+    ];
+    const text = parts.join("\n");
+    return { text, chars: text.length, total: items.length, issueNotes: rows.length, counts, rows, scope: rel, kind };
+}
+
 /* ---------------- 面板主体（左侧栏视图 / 弹窗 共用） ----------------
  * 左侧栏版：常驻的干净目录树（无 files、无附件），顶部一个搜索框。
  * 弹窗版：宽面板，搜索优先（结果带目录/标签等更多信息）。
@@ -2676,6 +2809,11 @@ class FinderPanel {
             .onClick(() => this.openFolderLocation(rel)));
         menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2")
             .onClick(() => this.confirmDeleteFolder(node)));
+        /* 体检 + 补全：把这个目录（含子目录）下 8 类问题 + schema 2 口径 + 修复规则拼好，
+         * 插件不联网，用户复制走交给能读写库的 AI（跟「复制文章」同一个用法）。 */
+        menu.addSeparator();
+        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
+            .onClick(() => this.copyMetaFixPrompt({ kind: "folder", rel })));
         menu.showAtMouseEvent(e);
     }
 
@@ -2694,6 +2832,7 @@ class FinderPanel {
         menu.addSeparator();
         menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy").setDisabled(true));
         menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy").setDisabled(true));
+        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list").setDisabled(true));
         menu.showAtMouseEvent(e);
         return menu;
     }
@@ -3048,6 +3187,8 @@ class FinderPanel {
             .onClick(() => this.copyArticle(item, true)));
         menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy")
             .onClick(() => this.copyArticle(item, false)));
+        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
+            .onClick(() => this.copyMetaFixPrompt({ kind: "note", rel: item.rel })));
         menu.showAtMouseEvent(e);
     }
 
@@ -3095,6 +3236,33 @@ class FinderPanel {
             }
         } catch (e) { }
         done(false);
+    }
+
+    /* 库根绝对路径（给「复制元数据补全提示词」里的「库根」一行用）。
+     * 真机走 vault.adapter.getBasePath()，测试替身没有这个接口就留空。 */
+    vaultBasePath() {
+        try {
+            const adapter = this.app && this.app.vault && this.app.vault.adapter;
+            const base = adapter && typeof adapter.getBasePath === "function" ? adapter.getBasePath() : "";
+            return base ? String(base).replace(/\\/g, "/").replace(/\/+$/, "") : "";
+        } catch (e) { return ""; }
+    }
+
+    /* 右键「复制元数据补全提示词」：只拼文本 + 复制，不联网、不改任何文件。
+     * 范围内没有笔记 / 没有任何体检问题时就只弹一句，不往剪贴板里塞没用的东西。 */
+    copyMetaFixPrompt(target) {
+        const res = buildMetaFixPrompt(this.index, target, { vaultRoot: this.vaultBasePath() });
+        if (!res.total) {
+            new obsidian_1.Notice("这个路径下没有笔记");
+            return res;
+        }
+        if (!res.issueNotes) {
+            new obsidian_1.Notice("这个路径下 " + res.total + " 篇都没有体检问题，不用补");
+            return res;
+        }
+        this.copyText(res.text, "已复制元数据补全提示词 · " + res.issueNotes + " 篇有问题 / 共 "
+            + res.total + " 篇 · " + res.text.length.toLocaleString("zh-CN") + " 字");
+        return res;
     }
 
     /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 files/。
@@ -5049,6 +5217,9 @@ module.exports.dirTreeInfo = dirTreeInfo;
 module.exports.buildDirPrompt = buildDirPrompt;
 module.exports.parseSuggestedDir = parseSuggestedDir;
 module.exports.resolveDirAgainst = resolveDirAgainst;
+/* 元数据补全提示词（复制给 AI 的修复包） */
+module.exports.metaFixIssues = metaFixIssues;
+module.exports.buildMetaFixPrompt = buildMetaFixPrompt;
 module.exports.buildImportedNote = buildImportedNote;
 module.exports.cleanDirSeg = cleanDirSeg;
 module.exports.AiSuggestModal = AiSuggestModal;

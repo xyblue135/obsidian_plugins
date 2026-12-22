@@ -1308,11 +1308,12 @@ function textOf(el) {
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nItems = ((harness.Menu.last || {}).items || []);
             const nTitles = nItems.map((i) => i._title || "");
-            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项",
-                nTitles.length === 7 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
+            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项 / 复制元数据补全提示词",
+                nTitles.length === 8 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
                 /AI/.test(nTitles[1]) && nTitles[2] === "打开文件夹位置" &&
                 nTitles[3] === "删除笔记" && nTitles[4] === "" &&
-                nTitles[5] === "复制文章（含元数据）" && nTitles[6] === "复制文章（不含元数据）",
+                nTitles[5] === "复制文章（含元数据）" && nTitles[6] === "复制文章（不含元数据）" &&
+                nTitles[7] === "复制元数据补全提示词",
                 nTitles.join(" | "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
@@ -1355,12 +1356,13 @@ function textOf(el) {
             const fRow = panel.rows.find((r) => r.kind === "folder");
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("目录行右键五项：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录",
-                fTitles.length === 5 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
-                /AI/.test(fTitles[2]) && fTitles[3] === "打开文件夹位置" && fTitles[4] === "删除目录",
+            ok("目录行右键：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录 / 分隔线 / 复制元数据补全提示词",
+                fTitles.length === 7 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
+                /AI/.test(fTitles[2]) && fTitles[3] === "打开文件夹位置" && fTitles[4] === "删除目录" &&
+                fTitles[5] === "" && fTitles[6] === "复制元数据补全提示词",
                 fTitles.join(" | "));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
-                !fTitles.some((t) => /展开|复制/.test(t)), fTitles.join(" | "));
+                !fTitles.some((t) => /展开|复制路径/.test(t)), fTitles.join(" | "));
 
             const dStats = panel.deleteStats(fRow.node.relPath);
             ok("目录统计能数出篇数（>0）", dStats.md > 0 && dStats.total >= dStats.md,
@@ -2171,12 +2173,13 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：7 项（创建文件夹等置灰 + 一条分隔线）",
-            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）",
+        ok("空白右键：10 项（复制类也置灰 + 一条分隔线）",
+            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）|复制元数据补全提示词",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("只有「让 AI 建议目录」可点，其余六项置灰（含创建文件夹：空白处没有落点）",
-            dis.length === 6 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 && !dis.some((t) => /AI/.test(t)),
+        ok("只有「让 AI 建议目录」可点，其余七项置灰（含创建文件夹 / 复制元数据补全提示词：空白处没有落点）",
+            dis.length === 7 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 &&
+            dis.indexOf("复制元数据补全提示词") >= 0 && !dis.some((t) => /AI/.test(t)),
             "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
             menu.items.filter((i) => i._disabled).every((i) => !i._fn));
@@ -2657,6 +2660,120 @@ function textOf(el) {
         /* 清掉本轮测试写进内存的假写盘记录 */
         vault._adapterWrites.delete(P.metaPathFor(item.path));
         global.document.createElement = bakCreate;
+    }
+
+    /* ---- 20. 复制元数据补全提示词（右键交给 AI 的修复包） ---- */
+    console.log("\n=== 20. 复制元数据补全提示词 ===");
+    {
+        const B = FilesDiyPlugin.buildMetaFixPrompt;
+        const F = FilesDiyPlugin.metaFixIssues;
+        const cleanFmt = () => ({ unknown: [], fail: [], missing: [], empty: [], warn: [] });
+        const fakeIndex = {
+            items: [
+                {   /* 缺元 */
+                    rel: "01运维/子类/缺元文章/缺元文章.md", name: "缺元文章", dirName: "缺元文章",
+                    missing: ["AI_title", "AI_tags"], format: cleanFmt(),
+                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "fresh", tokens: 900,
+                },
+                {   /* 键名错误 + 内容校验 + 过期 + 空壳 */
+                    rel: "01运维/子类/键名/错名.md", name: "错名", dirName: "错名",
+                    missing: [], format: {
+                        unknown: [{ key: "AI_tile", near: "AI_title" }],
+                        fail: [{ key: "AI_tags", why: "最多 7 个，现在 8 个" }],
+                        missing: [], empty: [], warn: [],
+                    },
+                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "stale", tokens: 12,
+                },
+                {   /* 异名 + 名字格式 + 未完成 */
+                    rel: "01运维/子类/文件夹名/另一个名字.md", name: "另一个名字", dirName: "文件夹名",
+                    missing: [], format: cleanFmt(),
+                    nameIssues: { fail: ["笔记名「另一个名字」含空格"], warn: [] },
+                    status: "undone", freshness: "partial", tokens: 300,
+                },
+                {   /* 干净的一篇：不进清单 */
+                    rel: "01运维/子类/干净/干净.md", name: "干净", dirName: "干净",
+                    missing: [], format: cleanFmt(),
+                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "fresh", tokens: 500,
+                },
+                {   /* 范围之外 */
+                    rel: "02网络/别处/别处.md", name: "别处", dirName: "别处",
+                    missing: ["AI_title"], format: cleanFmt(),
+                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "fresh", tokens: 500,
+                },
+            ],
+        };
+        const res = B(fakeIndex, { kind: "folder", rel: "01运维" }, { vaultRoot: "D:/demo/vault" });
+        ok("目录范围：只收这个目录（含子目录）的 4 篇，不含别处",
+            res.total === 4 && res.issueNotes === 3, res.total + " 篇 / " + res.issueNotes + " 篇有问题");
+        ok("统计按 8 类分开数（缺元 1 / 键名 1 / 内容校验 1 / 名字格式 1 / 异名 1 / 未完成 1 / 过期 2 / 空壳 1）",
+            res.counts["缺元"] === 1 && res.counts["键名错误"] === 1 && res.counts["内容校验"] === 1 &&
+            res.counts["名字格式"] === 1 && res.counts["异名"] === 1 && res.counts["未完成"] === 1 &&
+            res.counts["内容过期需复核"] === 2 && res.counts["空壳"] === 1,
+            JSON.stringify(res.counts));
+        const t = res.text;
+        ok("提示词带库根 / 范围 / 篇数统计", t.indexOf("库根：D:/demo/vault") >= 0 && t.indexOf("文件夹：01运维/（含子目录）") >= 0 &&
+            t.indexOf("范围内共 4 篇，其中 3 篇有问题") >= 0);
+        ok("提示词带 schema 2 的 14 键口径与硬规则",
+            t.indexOf("14 键") >= 0 && t.indexOf("不要给 .md 加 frontmatter") >= 0 &&
+            t.indexOf("AI_title: 字符串数组") >= 0 && t.indexOf("AI_freshness:") >= 0 && t.indexOf("AI_qa: 数组") >= 0);
+        ok("提示词带「按问题怎么修」（8 类都有）",
+            ["- 缺元（AI_title", "- 键名错误（清单里带「疑似」的未知键）", "- 内容校验：", "- 名字格式：",
+                "- 异名：文件名 ≠ 所在文件夹名", "- 未完成（status: undone）：",
+                "- 内容过期需复核（AI_freshness 是 partial / stale）", "- 空壳（token_count < 50"]
+                .every((k) => t.indexOf(k) >= 0), "");
+        ok("问题清单只列有问题的文章（干净的那篇不在）",
+            t.indexOf("缺元文章.md") >= 0 && t.indexOf("错名.md") >= 0 && t.indexOf("另一个名字.md") >= 0 &&
+            t.indexOf("干净.md") < 0 && t.indexOf("别处.md") < 0);
+        ok("每类问题按面板口径写出来",
+            t.indexOf("- 缺元：AI_title、AI_tags") >= 0 &&
+            t.indexOf("- 键名错误：AI_tile（疑似 AI_title）") >= 0 &&
+            t.indexOf("- 内容校验：AI_tags（最多 7 个，现在 8 个）") >= 0 &&
+            t.indexOf("- 名字格式：笔记名「另一个名字」含空格") >= 0 &&
+            t.indexOf("- 异名：文件名「另一个名字」 ≠ 文件夹名「文件夹名」") >= 0 &&
+            t.indexOf("- 未完成（status: undone）") >= 0 &&
+            t.indexOf("- 内容过期需复核（AI_freshness: stale）") >= 0 &&
+            t.indexOf("- 空壳（token_count: 12）") >= 0, "");
+
+        const ded = F({
+            name: "X", dirName: "X", missing: [], format: cleanFmt(),
+            nameIssues: { fail: [], warn: [] }, status: "done", freshness: "fresh", tokens: 900,
+        });
+        ok("没问题时 metaFixIssues 返回空数组", ded.length === 0, ded.join(" | "));
+        const ded2 = F({
+            name: "X", dirName: "X", missing: [], format: cleanFmt(),
+            nameIssues: { fail: ["目录名「X」不能有空格 / 空白", "笔记名「X」不能有空格 / 空白"], warn: [] },
+            status: "done", freshness: "fresh", tokens: 900,
+        });
+        ok("名字格式：目录名与笔记名是同一毛病时合并成一条",
+            ded2.length === 1 && ded2[0] === "名字格式：笔记名「X」不能有空格 / 空白", ded2.join(" | "));
+
+        /* 单篇范围 */
+        const one = B(fakeIndex, { kind: "note", rel: "01运维/子类/缺元文章/缺元文章.md" });
+        ok("单篇范围：只列这一篇", one.total === 1 && one.issueNotes === 1 &&
+            one.text.indexOf("单篇：01运维/子类/缺元文章/缺元文章.md") >= 0 && one.text.indexOf("错名.md") < 0);
+
+        /* 没问题：不复制、只弹一句 */
+        const none = B(fakeIndex, { kind: "folder", rel: "01运维/子类/干净" });
+        ok("没问题时 issueNotes = 0，文本里写「无」", none.issueNotes === 0 && none.text.indexOf("（无：该范围内所有文章都通过了这 8 类体检）") >= 0);
+
+        /* 右键真正点下去：走剪贴板，传给用户的就是这段文本 */
+        let copied20 = null;
+        Object.defineProperty(global, "navigator", {
+            value: { clipboard: { writeText: (s) => { copied20 = s; return Promise.resolve(); } } },
+            configurable: true, writable: true,
+        });
+        const fp = new FilesDiyPlugin.FinderPanel({
+            app, plugin: { index: fakeIndex, settings: {} }, containerEl: harness.makeEl(),
+        });
+        fp.copyMetaFixPrompt({ kind: "folder", rel: "01运维" });
+        const expect20 = B(fakeIndex, { kind: "folder", rel: "01运维" }).text;
+        ok("copyMetaFixPrompt：把提示词原样写进剪贴板", copied20 === expect20 && copied20.indexOf("缺元文章.md") >= 0,
+            String(copied20 && copied20.length));
+        copied20 = null;
+        fp.copyMetaFixPrompt({ kind: "folder", rel: "01运维/子类/干净" });
+        ok("没问题时不动剪贴板", copied20 === null);
+        fp.copyMetaFixPrompt({ kind: "folder", rel: "09不存在" });
+        ok("没笔记时不动剪贴板", copied20 === null);
     }
 
     console.log("\n" + "=".repeat(48));
