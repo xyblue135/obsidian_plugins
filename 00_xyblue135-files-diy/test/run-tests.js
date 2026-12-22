@@ -2332,7 +2332,7 @@ function textOf(el) {
             !!hitItem && /名字不合规/.test(panel.tooltip(hitItem)));
     }
 
-    console.log("\n=== 21. 正文顶部元数据卡（4.1.0） ===");
+    console.log("\n=== 21. 右侧栏元数据面板（4.2.0） ===");
     {
         const P = FilesDiyPlugin;
         /* ---- 纯函数 ---- */
@@ -2378,8 +2378,8 @@ function textOf(el) {
         const view = { contentEl: host, file: item.file, getViewType: () => "markdown" };
         const card = new P.NoteMetaCard(plugin, view);
         card.sync();
-        ok("受管笔记：卡片插在正文顶部（host 第一个子元素），宿主带 qf-meta-host",
-            host.children[0] === card.el && host.classList.contains("qf-meta-host"));
+        ok("受管笔记：卡片插进面板宿主（第一个子元素），不往 markdown 视图里塞东西",
+            host.children[0] === card.el && !host.classList.contains("qf-meta-host"));
         const text1 = host.textContent;
         ok("只读卡片：显示「元数据」标题 + 状态 / 可见性 / 时效 chip",
             text1.indexOf("元数据") >= 0 && text1.indexOf("完成") >= 0 && text1.indexOf("公开") >= 0,
@@ -2450,16 +2450,42 @@ function textOf(el) {
         const view2 = { contentEl: host2, file: { path: "别的目录/x.md", extension: "md", basename: "x" }, getViewType: () => "markdown" };
         const card2 = new P.NoteMetaCard(plugin, view2);
         card2.sync();
-        ok("白名单外的文件：不画卡、不加宿主类", host2.children.length === 0 && !host2.classList.contains("qf-meta-host"));
+        ok("白名单外的文件：显示「不在白名单」占位，不给编辑按钮",
+            host2.textContent.indexOf("不在 files-diy 白名单") >= 0 && findAll(host2, "qf-meta-btn").length === 0,
+            host2.textContent.slice(0, 60));
 
         /* 关掉开关：卡片销毁 */
         plugin.settings.metaCardInNote = false;
         card.sync();
-        ok("关掉「正文顶部显示元数据卡」：卡片移除、宿主类清掉",
-            host.children.length === 0 && !host.classList.contains("qf-meta-host"));
+        ok("关掉「右侧栏显示元数据面板」：卡片移除", host.children.length === 0);
         plugin.settings.metaCardInNote = true;
         card.sync();
         ok("重新打开开关：卡片回来", host.children[0] === card.el);
+
+        /* 右侧栏面板视图：view 自己没有 file，靠插件记住的「当前文章」取元数据 */
+        {
+            plugin._metaTargetPath = item.file.path;
+            const leaf = { app, view: null };
+            const panelView = new P.MetaPanelView(leaf, plugin);
+            leaf.view = panelView;
+            await panelView.onOpen();
+            ok("MetaPanelView：右侧栏标签页叫「元数据」，打开即渲染当前文章的卡片",
+                panelView.getViewType() === "xyblue135-files-diy-meta" &&
+                panelView.getDisplayText() === "元数据" &&
+                panelView.bodyEl.textContent.indexOf("元数据") >= 0 &&
+                panelView.bodyEl.textContent.indexOf(item.titles[0]) >= 0,
+                panelView.bodyEl.textContent.slice(0, 60));
+            ok("MetaPanelView：面板容器带 qf-meta-side，卡片只挂在面板里（不碰 markdown 视图）",
+                panelView.contentEl.hasClass("qf-meta-side") &&
+                !!panelView.card && panelView.card.host === panelView.bodyEl);
+            plugin._metaTargetPath = "";
+            panelView.refreshMeta();
+            ok("没有打开文章时显示占位提示（不报错、不显示编辑按钮）",
+                panelView.bodyEl.textContent.indexOf("打开一篇文章") >= 0 &&
+                findAll(panelView.bodyEl, "qf-meta-btn").length === 0,
+                panelView.bodyEl.textContent.slice(0, 40));
+            await panelView.onClose();
+        }
 
         /* 清掉本轮测试写进内存的假写盘记录 */
         vault._adapterWrites.delete(P.metaPathFor(item.path));

@@ -1177,39 +1177,26 @@
 }
 
 /* ==========================================================================
-   正文顶部元数据卡（4.1.0，2026-12-22）
-   4.0.0 把元数据搬出 md 后，Obsidian 自带的属性面板空了；这里在每篇白名单文章
-   的正文顶部画一张只读卡片（点「编辑」就地改 14 键，写回 files/metadata.json）。
-   宿主 .view-content 改成纵向 flex：卡片钉在顶部，下面的编辑区 / 阅读区自己滚。
+   右侧栏元数据面板（4.2.0，2026-12-22）
+   4.1.0 的卡片钉在正文顶部太抢眼，改成右侧边栏的一个标签页（和大纲同级）。
+   宿主是 MetaPanelView 自己的 contentEl（带 .qf-meta-side），不碰 markdown 视图。
    ========================================================================== */
 
-.view-content.qf-meta-host {
-    display: flex;
-    flex-direction: column;
-}
-
-.view-content.qf-meta-host > .qf-note-meta {
-    flex: 0 0 auto;
-}
-
-.view-content.qf-meta-host > :not(.qf-note-meta) {
-    flex: 1 1 auto;
-    min-height: 0;
+.qf-meta-side {
+    padding: 0;
+    overflow-y: auto;
 }
 
 .qf-note-meta {
     box-sizing: border-box;
-    width: min(var(--file-line-width, 700px), calc(100% - 32px));
-    margin: 10px auto 0;
-    padding: 8px 12px;
-    border: 1px solid var(--background-modifier-border);
-    border-radius: 0;
-    background: var(--background-secondary);
+    width: 100%;
+    margin: 0;
+    padding: 10px 12px;
+    background: transparent;
     color: var(--text-normal);
     font-size: 12.5px;
     line-height: 1.5;
     text-align: left;
-    z-index: 2;
 }
 
 .qf-note-meta .qf-meta-head {
@@ -1345,7 +1332,7 @@
 
 .qf-note-meta .qf-meta-form {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px 12px;
     margin-top: 6px;
     padding-top: 6px;

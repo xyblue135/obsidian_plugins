@@ -71,7 +71,7 @@ const DEFAULT_SETTINGS = {
     tokenCnFactor: 0.5,
     tokenEnFactor: 0.25,
 
-    /* ---- 正文顶部元数据卡（4.1.0，2026-12-22） ----
+    /* ---- 右侧栏元数据面板（4.2.0，2026-12-22） ----
      * md 没了 frontmatter，Obsidian 自带属性面板也就空了；这里补一张插件自己画的卡片。
      * metaCardInNote = 打开文章时显示；metaCardOpen = 卡片里长字段（长摘要/点评/问答）默认展开。 */
     metaCardInNote: true,
@@ -3536,13 +3536,14 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                 }));
 
         new obsidian_1.Setting(containerEl)
-            .setName("正文顶部显示元数据卡")
-            .setDesc("打开白名单内的文章时，正文顶部显示一张元数据卡（状态 / 可见性 / 时效 / 标题 / 标签 / 摘要 / AI 字段），点卡上的「编辑」可直接改 14 键，保存写回同目录的 files/metadata.json。卡片是插件画的 DOM，不写进 md。")
+            .setName("右侧栏显示元数据面板")
+            .setDesc("在右侧边栏（和大纲同一个位置）显示当前文章的元数据面板：状态 / 可见性 / 时效 / 标题 / 标签 / 摘要 / AI 字段；点面板上的「编辑」可直接改 14 键，保存写回同目录的 files/metadata.json。面板不写进 md。")
             .addToggle((t) => t
                 .setValue(this.plugin.settings[META_CARD_SETTING] !== false)
                 .onChange(async (v) => {
                     this.plugin.settings[META_CARD_SETTING] = v;
                     await this.plugin.saveSettings();
+                    if (v) await this.plugin.activateMetaView(true);
                     this.plugin.refreshNoteMetaCards();
                 }));
 
@@ -3694,11 +3695,11 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
     }
 }
 
-/* ==================== 正文顶部元数据卡（4.1.0，2026-12-22） ====================
+/* ==================== 右侧栏元数据面板（4.2.0，2026-12-22） ====================
  * 4.0.0 把元数据搬出 md 之后，Obsidian 自带的「属性」面板就空了（它只认 frontmatter）。
- * 这里在每篇白名单文章的正文顶部画一张卡片：默认只读，点「编辑」就地改 14 个键，
- * 保存只写 files/metadata.json —— md 正文仍然一个键都不带。
- * 卡片是插件画的 DOM，不进文件，所以导出 / 同步 / 博客抓源都不受影响。 */
+ * 4.1.0 曾在正文顶部画卡片，太抢眼；4.2.0 改成右侧边栏的一个标签页（和大纲同级，
+ * 视图类型 META_VIEW_TYPE），里面还是那张卡：默认只读，点「编辑」改 14 个键，
+ * 保存只写 files/metadata.json —— md 正文仍然一个键都不带，也不往 markdown 视图插 DOM。 */
 
 const META_CARD_SETTING = "metaCardInNote";
 
@@ -3812,9 +3813,47 @@ function metaCardView(meta) {
     };
 }
 
-/* 每篇文档画一张卡（挂在对应 leaf 的 view 上）。
- * 卡片是 view.contentEl 的第一个子元素；宿主加 .qf-meta-host 类改成纵向 flex，
- * 卡片钉在顶部，下面的编辑区 / 阅读区自己滚动。切文件、切模式、关掉设置都在 sync() 里收口。 */
+/* 右侧栏元数据面板（4.2.0）：和大纲同一个级别，挂在右侧边栏，不再是正文顶部的横幅。
+ * 里面复用同一张 NoteMetaCard 卡片，但宿主是面板自己的 contentEl，不碰任何 markdown 视图。
+ * 当前没有打开 md / 当前文章不在白名单时显示一行占位提示。 */
+const META_VIEW_TYPE = "xyblue135-files-diy-meta";
+
+class MetaPanelView extends obsidian_1.ItemView {
+    constructor(leaf, plugin) {
+        super(leaf);
+        this.plugin = plugin;
+        this.card = null;
+    }
+    getViewType() { return META_VIEW_TYPE; }
+    getDisplayText() { return "元数据"; }
+    getIcon() { return "list"; }
+
+    async onOpen() {
+        this.contentEl.empty();
+        if (typeof this.contentEl.addClass === "function") this.contentEl.addClass("qf-meta-side");
+        else if (this.contentEl.classList) this.contentEl.classList.add("qf-meta-side");
+        /* 卡片挂在自己的子容器里，和宿主视图的 DOM 实现细节解耦 */
+        this.bodyEl = document.createElement("div");
+        this.bodyEl.className = "qf-meta-wrap";
+        this.contentEl.appendChild(this.bodyEl);
+        this.card = new NoteMetaCard(this.plugin, { contentEl: this.bodyEl });
+        this.card.sync();
+    }
+
+    async onClose() {
+        if (this.card) { try { this.card.destroy(); } catch (e) { } }
+        this.card = null;
+        this.bodyEl = null;
+    }
+
+    /* 插件侧统一调用的刷新入口（换文件 / 元数据重读 / 保存后） */
+    refreshMeta() {
+        if (this.card) { try { this.card.sync(); } catch (e) { console.warn("[files-diy] 元数据面板刷新失败", e); } }
+    }
+}
+
+/* 每个面板画一张卡（挂在右侧栏的 MetaPanelView 上）。
+ * 切文件、改元数据、关掉设置都在 sync() 里收口；编辑中不重画，避免冲掉没保存的输入。 */
 class NoteMetaCard {
     constructor(plugin, view) {
         this.plugin = plugin;
@@ -3831,15 +3870,16 @@ class NoteMetaCard {
         return (v && (v.contentEl || v.containerEl)) || null;
     }
 
+    /* 面板自己不带 file，向插件取「当前正在看的那篇 md」；
+     * 传进来的 view 若自带 file（旧测试 / 其他宿主）优先用它。 */
     get file() {
-        const f = this.view && this.view.file;
+        let f = this.view && this.view.file;
+        if (!f && this.plugin && typeof this.plugin.metaTargetFile === "function") f = this.plugin.metaTargetFile();
         return f && f.extension === "md" ? f : null;
     }
 
     destroy() {
         if (this.el) { try { this.el.remove(); } catch (e) { } }
-        const host = this.host;
-        if (host && host.classList) host.classList.remove("qf-meta-host");
         this.el = null;
         this.controls = null;
         this.errEl = null;
@@ -3847,12 +3887,12 @@ class NoteMetaCard {
     }
 
     ensureEl(host) {
+        if (!host) return;
         if (!this.el) {
             this.el = document.createElement("div");
             this.el.className = "qf-note-meta";
         }
         if (this.el.parentElement !== host) host.insertBefore(this.el, host.firstChild || null);
-        if (host.classList) host.classList.add("qf-meta-host");
     }
 
     metaNow() {
@@ -3862,15 +3902,38 @@ class NoteMetaCard {
         return m && typeof m === "object" ? m : null;
     }
 
-    /* 每次刷新（换文件 / 切模式 / 元数据重读）都走这里。
+    /* 非受管 / 没有打开文章时的占位提示（不显示编辑按钮） */
+    renderPlaceholder(text) {
+        const el = this.el;
+        if (!el) return;
+        el.empty();
+        const head = el.createDiv({ cls: "qf-meta-head" });
+        head.createSpan({ cls: "qf-meta-kind", text: "元数据" });
+        el.createDiv({ cls: "qf-meta-empty", text });
+    }
+
+    /* 每次刷新（换文件 / 元数据重读 / 保存后）都走这里。
      * 正在编辑时只保证卡片还在，绝不重画 —— 否则用户没保存的输入会被冲掉。 */
     sync() {
         const plugin = this.plugin;
         const host = this.host;
-        const file = this.file;
         const on = !!plugin.settings[META_CARD_SETTING];
-        if (!host || !on || !file || !plugin.isManaged(file)) { this.destroy(); return; }
+        if (!host) return;
+        if (!on) { this.destroy(); return; }
         this.ensureEl(host);
+        const file = this.file;
+        if (!file) {
+            if (this.editing) return;
+            this.filePath = "";
+            this.renderPlaceholder("打开一篇文章后在这里显示它的元数据");
+            return;
+        }
+        if (!plugin.isManaged(file)) {
+            if (this.editing) return;
+            this.filePath = file.path;
+            this.renderPlaceholder("这篇不在 files-diy 白名单内");
+            return;
+        }
         if (this.filePath !== file.path) {
             this.filePath = file.path;
             this.editing = false;
@@ -4045,11 +4108,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.metaLoaded = false;
         this._metaTimer = 0;
         this.metaReady = this.loadAllMetadata().catch((e) => { console.warn("[files-diy] 加载元数据失败", e); });
-        /* 正文顶部元数据卡：view -> NoteMetaCard；_metaCardTimer 做刷新防抖 */
-        this._noteCards = new WeakMap();
+        /* 右侧栏元数据面板（4.2.0）：只同步面板视图；_metaCardTimer 做刷新防抖 */
+        this._metaTargetPath = "";
         this._metaCardTimer = 0;
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
+        this.registerView(META_VIEW_TYPE, (leaf) => new MetaPanelView(leaf, this));
 
         // 拼音表预热（不阻塞启动）
         ensurePinyin(this.app, this.manifest.dir);
@@ -4058,6 +4122,11 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             id: "open-panel",
             name: "打开 files-diy 面板（左侧栏）",
             callback: () => this.activateView(true),
+        });
+        this.addCommand({
+            id: "open-meta-panel",
+            name: "打开元数据面板（右侧栏）",
+            callback: () => this.activateMetaView(true),
         });
         this.addCommand({
             id: "open",
@@ -4138,16 +4207,31 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 
         this.addSettingTab(new FilesDiySettingTab(this.app, this));
 
-        /* 正文顶部元数据卡：换文件 / 切编辑-阅读模式 / 拖动分栏都要同步一次。
-         * 卡片只是插件画的 DOM，绝不写回 md。 */
+        /* 右侧栏元数据面板（4.2.0）：换文件 / 切编辑-阅读模式 / 拖动分栏都要同步一次。
+         * 面板是独立视图，绝不往 markdown 正文里插任何东西。 */
         if (this.app.workspace && typeof this.app.workspace.on === "function") {
-            const syncCards = () => this.scheduleNoteMetaRefresh();
+            const syncCards = (file) => {
+                if (file && file.extension === "md") this._metaTargetPath = file.path;
+                else {
+                    const af = this.app.workspace.getActiveFile && this.app.workspace.getActiveFile();
+                    if (af && af.extension === "md") this._metaTargetPath = af.path;
+                }
+                this.scheduleNoteMetaRefresh();
+            };
             this.registerEvent(this.app.workspace.on("file-open", syncCards));
             this.registerEvent(this.app.workspace.on("active-leaf-change", syncCards));
             this.registerEvent(this.app.workspace.on("layout-change", syncCards));
         }
 
         this.app.workspace.onLayoutReady(() => {
+            const af = this.app.workspace.getActiveFile && this.app.workspace.getActiveFile();
+            if (af && af.extension === "md") this._metaTargetPath = af.path;
+            /* 首次启动 / 升级后：开关开着、右侧栏还没有这个标签页、且开着 md 文章，就自动挂上去
+             * （之后布局会被 Obsidian 保存，用户手动关掉标签页就不再强开） */
+            if (this.settings[META_CARD_SETTING] !== false && af && af.extension === "md"
+                && !this.app.workspace.getLeavesOfType(META_VIEW_TYPE).length) {
+                Promise.resolve(this.activateMetaView(true)).catch((e) => console.warn("[files-diy] 打开元数据面板失败", e));
+            }
             this.scheduleNoteMetaRefresh();
             if (!this.settings.autoOpenPanel) return;
             if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) return;   // 布局里已有，Obsidian 自己恢复
@@ -4159,15 +4243,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
         if (this._metaTimer) { window.clearTimeout(this._metaTimer); this._metaTimer = 0; }
         if (this._metaCardTimer) { window.clearTimeout(this._metaCardTimer); this._metaCardTimer = 0; }
-        /* 卸掉所有元数据卡（禁用 / 重载插件后别留一堆孤儿 DOM） */
-        try {
-            if (this._noteCards && this.app.workspace && typeof this.app.workspace.getLeavesOfType === "function") {
-                for (const leaf of (this.app.workspace.getLeavesOfType("markdown") || [])) {
-                    const card = leaf && leaf.view && this._noteCards.get(leaf.view);
-                    if (card) card.destroy();
-                }
-            }
-        } catch (e) { }
+        try { this.app.workspace.detachLeavesOfType(META_VIEW_TYPE); } catch (e) { }
         /* 还没落盘的「最近打开」别丢：卸载时补一次 */
         if (this._recentTimer) {
             window.clearTimeout(this._recentTimer);
@@ -4230,9 +4306,22 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         return map.size;
     }
 
-    /* ---------- 正文顶部元数据卡（4.1.0） ---------- */
+    /* ---------- 右侧栏元数据面板（4.2.0） ---------- */
 
-    /* 换文件 / 切模式时事件会连发好几个，120ms 防抖后统一对一遍所有 markdown 叶子 */
+    /* 元数据面板当前跟踪的那篇 md：优先最近一次 file-open 的 md，
+     * 失效或没有就退回当前活动文件。 */
+    metaTargetFile() {
+        const ws = this.app && this.app.workspace;
+        const vault = this.app && this.app.vault;
+        let f = null;
+        if (this._metaTargetPath && vault && typeof vault.getAbstractFileByPath === "function") {
+            f = vault.getAbstractFileByPath(this._metaTargetPath);
+        }
+        if (!f && ws && typeof ws.getActiveFile === "function") f = ws.getActiveFile();
+        return f && f.extension === "md" ? f : null;
+    }
+
+    /* 换文件 / 切模式时事件会连发好几个，120ms 防抖后统一刷新右侧栏面板 */
     scheduleNoteMetaRefresh() {
         if (this._metaCardTimer) window.clearTimeout(this._metaCardTimer);
         this._metaCardTimer = window.setTimeout(() => {
@@ -4241,32 +4330,50 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }, 120);
     }
 
-    /* 给每个打开的 markdown 叶子同步元数据卡：受管 + 开了开关就画/刷新，否则销毁。
+    /* 刷新右侧栏里的元数据面板；关掉开关就把面板标签页收掉。
      * 编辑中的卡片会被 sync() 原样保留（不能把用户没保存的输入冲掉）。 */
     refreshNoteMetaCards() {
         const ws = this.app && this.app.workspace;
         if (!ws || typeof ws.getLeavesOfType !== "function") return;
-        if (!this._noteCards) this._noteCards = new WeakMap();
         let leaves = [];
-        try { leaves = ws.getLeavesOfType("markdown") || []; } catch (e) { leaves = []; }
+        try { leaves = ws.getLeavesOfType(META_VIEW_TYPE) || []; } catch (e) { leaves = []; }
+        const on = this.settings[META_CARD_SETTING] !== false;
+        if (!on) {
+            if (leaves.length) { try { ws.detachLeavesOfType(META_VIEW_TYPE); } catch (e) { } }
+            return;
+        }
         for (const leaf of leaves) {
-            const view = leaf && leaf.view;
-            if (!view) continue;
-            let card = this._noteCards.get(view);
-            if (!card) {
-                card = new NoteMetaCard(this, view);
-                this._noteCards.set(view, card);
-            }
-            try { card.sync(); } catch (e) { console.warn("[files-diy] 元数据卡渲染失败", e); }
-        }
-        /* 关掉开关后兜底：清掉可能残留的卡片节点（比如叶子已经关了但 DOM 还在） */
-        if (!this.settings[META_CARD_SETTING] && typeof document !== "undefined" && document.querySelectorAll) {
-            const nodes = document.querySelectorAll(".qf-note-meta");
-            for (const n of nodes) {
-                if (n.parentElement && n.parentElement.classList) n.parentElement.classList.remove("qf-meta-host");
-                try { n.remove(); } catch (e) { }
+            const v = leaf && leaf.view;
+            if (!v) continue;
+            if (typeof v.refreshMeta === "function") {
+                try { v.refreshMeta(); } catch (e) { console.warn("[files-diy] 元数据面板刷新失败", e); }
+            } else if (typeof v.refresh === "function") {
+                try { v.refresh(); } catch (e) { console.warn("[files-diy] 元数据面板刷新失败", e); }
             }
         }
+    }
+
+    /* 打开（或聚焦）右侧栏里的元数据面板，和大纲同一个位置。
+     * 优先 ensureSideLeaf；没有就走 getRightLeaf（先找现成的，没有再新建），绝不碰左侧栏的 files 面板。 */
+    async activateMetaView(reveal) {
+        const ws = this.app.workspace;
+        let leaf = ws.getLeavesOfType(META_VIEW_TYPE)[0];
+        if (!leaf) {
+            if (typeof ws.ensureSideLeaf === "function") {
+                try {
+                    const l = await ws.ensureSideLeaf(META_VIEW_TYPE, "right", { active: false, reveal: reveal !== false });
+                    if (l) return l;
+                } catch (e) { /* 老版本没有这个方法，走下面的退路 */ }
+            }
+            leaf = (typeof ws.getRightLeaf === "function" ? ws.getRightLeaf(false) : null)
+                || (typeof ws.getRightLeaf === "function" ? ws.getRightLeaf(true) : null);
+            if (!leaf) return null;
+            const cur = leaf.view && leaf.view.getViewType ? leaf.view.getViewType() : "";
+            if (cur && cur !== META_VIEW_TYPE && cur !== "empty") return null;   // 被别的视图占着，不动它
+            await leaf.setViewState({ type: META_VIEW_TYPE, active: false });
+        }
+        if (reveal !== false) ws.revealLeaf(leaf);
+        return leaf;
     }
 
     /* 元数据卡的「保存」：只写 files/metadata.json，不碰 md 正文。
@@ -4549,7 +4656,9 @@ module.exports.normalizeWhitelist = normalizeWhitelist;
 module.exports.pathInWhitelist = pathInWhitelist;
 module.exports.DEFAULT_WHITELIST = DEFAULT_WHITELIST;
 module.exports.DEFAULT_SETTINGS = DEFAULT_SETTINGS;
-/* 正文顶部元数据卡（4.1.0） */
+/* 右侧栏元数据面板（4.2.0） */
+module.exports.MetaPanelView = MetaPanelView;
+module.exports.META_VIEW_TYPE = META_VIEW_TYPE;
 module.exports.NoteMetaCard = NoteMetaCard;
 module.exports.metaEditRaw = metaEditRaw;
 module.exports.metaFromEditRaw = metaFromEditRaw;
