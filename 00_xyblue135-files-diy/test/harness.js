@@ -265,7 +265,7 @@ class Menu {
             _title: "",
             _disabled: false,
             setTitle(t) { item._title = t; return item; },
-            setIcon() { return item; },
+            setIcon(icon) { item._icon = icon; return item; },
             setDisabled(v) { item._disabled = !!v; return item; },
             onClick(fn) { item._fn = fn; return item; },
         };

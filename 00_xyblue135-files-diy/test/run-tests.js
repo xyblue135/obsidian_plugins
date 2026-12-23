@@ -1266,8 +1266,8 @@ function textOf(el) {
             folderRow.el.dispatch("contextmenu", { preventDefault() { } });
             const menu = harness.Menu.last;
             const titles = (menu && menu.items || []).map((i) => i._title || "");
-            ok("目录行右键菜单里有「创建笔记 - 附带元数据模板」", titles.indexOf("创建笔记 - 附带元数据模板") >= 0, titles.join(" | "));
-            const newItem = (menu && menu.items || []).find((i) => i._title === "创建笔记 - 附带元数据模板");
+            ok("目录行右键菜单里有「创建笔记-附带元数据模板」", titles.indexOf("创建笔记-附带元数据模板") >= 0, titles.join(" | "));
+            const newItem = (menu && menu.items || []).find((i) => i._title === "创建笔记-附带元数据模板");
             if (newItem && newItem._fn) {
                 newItem._fn();
                 ok("右键新建指向被点的那个目录",
@@ -1309,15 +1309,33 @@ function textOf(el) {
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nItems = ((harness.Menu.last || {}).items || []);
             const nTitles = nItems.map((i) => i._title || "");
-            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项 / 复制元数据补全提示词 / 筛选结果提示词（置灰）",
-                nTitles.length === 9 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
-                /AI/.test(nTitles[1]) && nTitles[2] === "打开文件夹位置" &&
-                nTitles[3] === "删除笔记" && nTitles[4] === "" &&
-                nTitles[5] === "复制文章（含元数据）" && nTitles[6] === "复制文章（不含元数据）" &&
-                nTitles[7] === "复制元数据补全提示词" && nTitles[8] === "复制筛选结果 · 元数据补全提示词",
+            ok("笔记行右键：统一 14 项 + 3 分隔线（按新结构排序）",
+                nTitles.length === 17 &&
+                nTitles[0] === "创建笔记-附带元数据模板" && nTitles[1] === "创建笔记-附带元数据模板-AI建议目录" &&
+                nTitles[2] === "删除笔记-附带删除关联files文件" && nTitles[3] === "" &&
+                nTitles[4] === "复制文章-无元数据" && nTitles[5] === "复制文章-包含元数据" &&
+                nTitles[6] === "打包文章为pdf" && nTitles[7] === "打包文章-将files文件和md文章打包为压缩包格式" && nTitles[8] === "" &&
+                nTitles[9] === "创建文件夹" && nTitles[10] === "打开文件夹目录位置" &&
+                nTitles[11] === "删除文件夹-附带删除关联files文件" && nTitles[12] === "" &&
+                nTitles[13] === "复制AI提示词文本将该文章或文件夹的json数据补全" &&
+                nTitles[14] === "复制AI提示词文本将该文章或文件夹的json数据更新" &&
+                nTitles[15] === "复制AI提示词文本将该筛选文章的json数据补全" &&
+                nTitles[16] === "复制AI提示词文本将该筛选文章的json数据更新",
                 nTitles.join(" | "));
-            ok("笔记行右键里「复制筛选结果」置灰、没绑 onClick（只属于空白处）",
-                nItems[8]._disabled === true && !nItems[8]._fn, String(nItems[8]._disabled));
+            ok("笔记行右键：删除笔记可点、删除文件夹置灰（只对文件夹有效）",
+                !nItems[2]._disabled && typeof nItems[2]._fn === "function" &&
+                nItems[11]._disabled === true && !nItems[11]._fn,
+                "删除笔记=" + nItems[2]._disabled + " / 删除文件夹=" + nItems[11]._disabled);
+            ok("笔记行右键里两个「筛选结果」AI 项置灰、没绑 onClick（只属于空白处）",
+                nItems[15]._disabled === true && !nItems[15]._fn &&
+                nItems[16]._disabled === true && !nItems[16]._fn, "");
+            const iconSet = (items, ids) => new Set(ids.map((i) => items[i]._icon)).size;
+            ok("每个分区图标统一（笔记 file-text / 复制打包 package / 文件夹 folder / AI sparkles）",
+                iconSet(nItems, [0, 1, 2]) === 1 && iconSet(nItems, [4, 5, 6, 7]) === 1 &&
+                iconSet(nItems, [9, 10, 11]) === 1 && iconSet(nItems, [13, 14, 15, 16]) === 1 &&
+                nItems[0]._icon === "file-text" && nItems[4]._icon === "package" &&
+                nItems[9]._icon === "folder" && nItems[13]._icon === "sparkles",
+                [nItems[0]._icon, nItems[4]._icon, nItems[9]._icon, nItems[13]._icon].join(" / "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
 
@@ -1360,14 +1378,18 @@ function textOf(el) {
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fItems = ((harness.Menu.last || {}).items || []);
             const fTitles = fItems.map((i) => i._title || "");
-            ok("目录行右键：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录 / 分隔线 / 复制元数据补全提示词 / 筛选结果提示词（置灰）",
-                fTitles.length === 8 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
-                /AI/.test(fTitles[2]) && fTitles[3] === "打开文件夹位置" && fTitles[4] === "删除目录" &&
-                fTitles[5] === "" && fTitles[6] === "复制元数据补全提示词" &&
-                fTitles[7] === "复制筛选结果 · 元数据补全提示词",
+            ok("目录行右键：同一张 17 项菜单，创建文件夹 / 打开文件夹目录位置 / 删除文件夹都在",
+                fTitles.length === 17 && fTitles[9] === "创建文件夹" && fTitles[10] === "打开文件夹目录位置" &&
+                fTitles[11] === "删除文件夹-附带删除关联files文件",
                 fTitles.join(" | "));
-            ok("目录行右键里「复制筛选结果」也置灰",
-                fItems[7]._disabled === true && !fItems[7]._fn, String(fItems[7]._disabled));
+            ok("目录行右键：删除文件夹可点、删除笔记置灰（只对单 md 有效）",
+                !fItems[11]._disabled && typeof fItems[11]._fn === "function" &&
+                fItems[2]._disabled === true && !fItems[2]._fn,
+                "删除文件夹=" + fItems[11]._disabled + " / 删除笔记=" + fItems[2]._disabled);
+            ok("目录行右键：复制文章两项置灰（文件夹不是单篇）",
+                fItems[4]._disabled === true && !fItems[4]._fn && fItems[5]._disabled === true && !fItems[5]._fn, "");
+            ok("目录行右键里两个「筛选结果」也置灰",
+                fItems[15]._disabled === true && !fItems[15]._fn && fItems[16]._disabled === true && !fItems[16]._fn, "");
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制路径/.test(t)), fTitles.join(" | "));
 
@@ -2180,14 +2202,25 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：11 项（复制类也置灰 + 一条分隔线；没在筛选时「筛选结果」也灰）",
-            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）|复制元数据补全提示词|复制筛选结果 · 元数据补全提示词",
+        ok("空白右键：统一 14 项 + 3 分隔线",
+            titles.length === 17 && titles[0] === "创建笔记-附带元数据模板" &&
+            titles[1] === "创建笔记-附带元数据模板-AI建议目录" &&
+            titles[2] === "删除笔记-附带删除关联files文件" && titles[3] === "" &&
+            titles[4] === "复制文章-无元数据" && titles[5] === "复制文章-包含元数据" &&
+            titles[6] === "打包文章为pdf" && titles[7] === "打包文章-将files文件和md文章打包为压缩包格式" && titles[8] === "" &&
+            titles[9] === "创建文件夹" && titles[10] === "打开文件夹目录位置" &&
+            titles[11] === "删除文件夹-附带删除关联files文件" && titles[12] === "" &&
+            titles[13] === "复制AI提示词文本将该文章或文件夹的json数据补全" &&
+            titles[14] === "复制AI提示词文本将该文章或文件夹的json数据更新" &&
+            titles[15] === "复制AI提示词文本将该筛选文章的json数据补全" &&
+            titles[16] === "复制AI提示词文本将该筛选文章的json数据更新",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("没筛选时只有「让 AI 建议目录」可点，其余八项置灰（含创建文件夹 / 复制元数据补全提示词 / 复制筛选结果）",
-            dis.length === 8 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 &&
-            dis.indexOf("复制元数据补全提示词") >= 0 && dis.indexOf("复制筛选结果 · 元数据补全提示词") >= 0 &&
-            !dis.some((t) => /AI/.test(t)),
+        ok("空白处没筛选时只有「创建笔记-附带元数据模板-AI建议目录」可点，其余 13 项置灰",
+            dis.length === 13 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("删除文件夹-附带删除关联files文件") >= 0 &&
+            dis.indexOf("复制AI提示词文本将该筛选文章的json数据补全") >= 0 &&
+            dis.indexOf("复制AI提示词文本将该筛选文章的json数据更新") >= 0 &&
+            dis.indexOf("创建笔记-附带元数据模板-AI建议目录") < 0,
             "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
             menu.items.filter((i) => i._disabled).every((i) => !i._fn));
@@ -2344,9 +2377,10 @@ function textOf(el) {
         ok("树上有目录行可右键", !!anyFolder, p2.rows.length + " 行");
         anyFolder.el.dispatch("contextmenu", { preventDefault() { } });
         const mTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title);
-        ok("目录行右键第一项是「创建文件夹」", mTitles[0] === "创建文件夹", mTitles.join(" | "));
-        const createItem = ((harness.Menu.last || {}).items || [])[0];
-        ok("「创建文件夹」绑了动作（不是置灰）", !createItem._disabled && typeof createItem._fn === "function");
+        ok("目录行右键里「创建文件夹」在第三分区（索引 9）",
+            mTitles[9] === "创建文件夹", mTitles.join(" | "));
+        const createItem = ((harness.Menu.last || {}).items || []).find((i) => i._title === "创建文件夹");
+        ok("「创建文件夹」绑了动作（不是置灰）", !!createItem && !createItem._disabled && typeof createItem._fn === "function");
 
         /* 4) 点它 -> 打开新建条（folder 模式），Enter 真的建出一个空目录 */
         createItem._fn();
@@ -2720,7 +2754,7 @@ function textOf(el) {
             JSON.stringify(res.counts));
         const t = res.text;
         ok("提示词带库根 / 范围 / 篇数统计", t.indexOf("库根：D:/demo/vault") >= 0 && t.indexOf("文件夹：01运维/（含子目录）") >= 0 &&
-            t.indexOf("范围内共 4 篇，其中 3 篇有问题") >= 0);
+            t.indexOf("范围内共 4 篇，其中 3 篇体检有问题") >= 0 && t.indexOf("本次任务：补全") >= 0);
         ok("提示词带 schema 2 的 14 键口径与硬规则",
             t.indexOf("14 键") >= 0 && t.indexOf("不要给 .md 加 frontmatter") >= 0 &&
             t.indexOf("AI_title: 字符串数组") >= 0 && t.indexOf("AI_freshness:") >= 0 && t.indexOf("AI_qa: 数组") >= 0);
@@ -2745,10 +2779,10 @@ function textOf(el) {
             t.indexOf("AI_qa 缺一不可（按硬规则 5，10 个字段全部写齐）") >= 0, "");
         ok("AI_last_verified 要求写当天（+08:00），未完成 / 过期两类的修法同步放宽",
             t.indexOf("AI_last_verified 每次复核都写成你收到提示词当天的日期") >= 0 &&
-            t.indexOf("但其余 10 个 AI_ 字段照常按硬规则 5 补全 / 更新") >= 0 &&
+            t.indexOf("但其余 10 个 AI_ 字段照常按硬规则 5 补全") >= 0 &&
             t.indexOf("10 个 AI_ 字段全部按最新正文再核一遍") >= 0, "");
         ok("开头就点明「把清单里每篇的 10 个 AI_ 字段全都写齐」",
-            t.indexOf("并把清单里每篇的 10 个 AI_ 字段全都写齐/更新") >= 0, "");
+            t.indexOf("并把清单里每篇的 10 个 AI_ 字段全都写齐") >= 0, "");
         ok("问题清单只列有问题的文章（干净的那篇不在）",
             t.indexOf("缺元文章.md") >= 0 && t.indexOf("错名.md") >= 0 && t.indexOf("另一个名字.md") >= 0 &&
             t.indexOf("干净.md") < 0 && t.indexOf("别处.md") < 0);
@@ -2817,8 +2851,8 @@ function textOf(el) {
         ok("filteredRels 去重并按筛选结果顺序",
             fp.filteredRels().join(",") === twoRels.join(","), fp.filteredRels().join(","));
         const bm = fp.blankMenu({ preventDefault() { } });
-        const fit = bm.items.find((i) => i._title === "复制筛选结果 · 元数据补全提示词");
-        ok("空白处右键：有筛选结果时「复制筛选结果」可点（不是灰的）",
+        const fit = bm.items.find((i) => i._title === "复制AI提示词文本将该筛选文章的json数据补全");
+        ok("空白处右键：有筛选结果时「筛选文章 json 数据补全」可点（不是灰的）",
             !!fit && !fit._disabled && typeof fit._fn === "function", fit ? "disabled=" + fit._disabled : "没这项");
         copied20 = null;
         if (fit && fit._fn) fit._fn();
@@ -2828,10 +2862,101 @@ function textOf(el) {
             String(copied20 && copied20.length));
         fp.filter = { q: "@空目录", list: [] };
         const bm2 = fp.blankMenu({ preventDefault() { } });
-        const fit2 = bm2.items.find((i) => i._title === "复制筛选结果 · 元数据补全提示词");
+        const fit2 = bm2.items.find((i) => i._title === "复制AI提示词文本将该筛选文章的json数据补全");
         ok("筛选结果为空（@空目录 只命中目录）时该项置灰、没绑 onClick",
             !!fit2 && fit2._disabled === true && !fit2._fn, fit2 ? String(fit2._disabled) : "没这项");
         fp.filter = null;
+    }
+
+    /* ---- 22. 4.6.0：提示词更新模式 + 打包导出（PDF / ZIP） ---- */
+    console.log("\n=== 22. 元数据更新提示词 / 打包导出 ===");
+    {
+        const P = FilesDiyPlugin;
+        const { buildMetaFixPrompt, collectExportArticles, createZipBuffer, buildExportHtml, markdownLiteToHtml } = P;
+        const cleanFmt = () => ({ unknown: [], fail: [], missing: [], empty: [], warn: [] });
+        const idx = {
+            items: [
+                { rel: "01运维/旧文/旧文.md", name: "旧文", dirName: "旧文", missing: [], format: cleanFmt(),
+                  nameIssues: { fail: [], warn: [] }, status: "done", freshness: "stale", tokens: 600,
+                  verified: 1700000000000, updated: 1700000000000 },
+                { rel: "01运维/干净/干净.md", name: "干净", dirName: "干净", missing: [], format: cleanFmt(),
+                  nameIssues: { fail: [], warn: [] }, status: "done", freshness: "fresh", tokens: 600,
+                  verified: 1700000000000, updated: 1700000000000 },
+            ],
+        };
+        const fill = buildMetaFixPrompt(idx, { kind: "folder", rel: "01运维" }, { mode: "fill" });
+        const upd = buildMetaFixPrompt(idx, { kind: "folder", rel: "01运维" }, { mode: "update" });
+        ok("更新模式列范围内全部文章（补全模式只列有问题的）",
+            fill.rows.length === 1 && fill.notes === 1 && fill.issueNotes === 1 &&
+            upd.rows.length === 2 && upd.notes === 2 && upd.issueNotes === 1,
+            "fill " + fill.rows.length + " / update " + upd.rows.length);
+        ok("更新模式提示词写明「更新」重点与现状（含干净那篇）",
+            upd.text.indexOf("元数据更新") >= 0 && upd.text.indexOf("本次任务：更新") >= 0 &&
+            upd.text.indexOf("【更新重点】") >= 0 && upd.text.indexOf("干净.md") >= 0 &&
+            upd.text.indexOf("体检无问题：仍按正文重新复核") >= 0 &&
+            upd.text.indexOf("AI_last_verified 一律写成今天") >= 0,
+            "");
+        ok("补全 / 更新是两个不同模式（更新不要求只列问题篇，补全文案不带更新重点）",
+            fill.mode === "fill" && upd.mode === "update" &&
+            fill.text.indexOf("【更新重点】") < 0 && upd.text.indexOf("补全（缺的补上") < 0, "");
+        ok("复制更新提示词：即便体检 0 问题也会写剪贴板",
+            (() => {
+                let copied = null;
+                Object.defineProperty(global, "navigator", {
+                    value: { clipboard: { writeText: (x) => { copied = x; return Promise.resolve(); } } },
+                    configurable: true, writable: true,
+                });
+                const fp2 = new P.FinderPanel({ app, plugin: { index: idx, settings: {} }, containerEl: harness.makeEl() });
+                fp2.copyMetaFixPrompt({ kind: "folder", rel: "01运维/干净" }, { mode: "update" });
+                return copied === buildMetaFixPrompt(idx, { kind: "folder", rel: "01运维/干净" }, { mode: "update" }).text;
+            })(), "");
+
+        /* 导出范围 */
+        ok("导出范围：单篇 1 篇 / 目录收子目录全部",
+            collectExportArticles(idx, { kind: "note", rel: "01运维/干净/干净.md" }).length === 1 &&
+            collectExportArticles(idx, { kind: "folder", rel: "01运维" }).length === 2, "");
+        ok("文件名清洗：非法字符换成下划线", P.sanitizeFileName('a:b*c?"d<e>|f') === "a_b_c__d_e__f", P.sanitizeFileName('a:b*c?"d<e>|f'));
+        ok("导出路径：相对路径按库根解析、~ 展开",
+            P.resolveExportDir("out/dir", "D:/vault", {}).replace(/\\/g, "/").endsWith("/out/dir") &&
+            P.resolveExportDir("", "D:/vault", { exportDir: "D:/my-out" }) === "D:/my-out", "");
+
+        /* markdown -> HTML + 多篇合一份 PDF 的 HTML */
+        const md = "# 标题\n\n第一段 **粗体** `code`\n\n- 项1\n- 项2\n\n```js\nconst a = 1;\n```";
+        const mh = markdownLiteToHtml(md);
+        ok("markdown 兜底渲染出标题 / 粗体 / 列表 / 代码块",
+            /<h2>标题<\/h2>/.test(mh) && /<strong>粗体<\/strong>/.test(mh) &&
+            /<code>code<\/code>/.test(mh) && /<li>项1<\/li>/.test(mh) && /<pre><code>/.test(mh), mh.slice(0, 120));
+        const doc = buildExportHtml("合集", [{ title: "篇一", html: "<p>1</p>" }, { title: "篇二", html: "<p>2</p>" }]);
+        ok("多篇导出 HTML：每篇一个 section + 打印分页 + 标题",
+            /<section class="doc">/.test(doc) && (doc.match(/<section class="doc">/g) || []).length === 2 &&
+            doc.indexOf("page-break-before: always") >= 0 && doc.indexOf("篇一") >= 0 && doc.indexOf("篇二") >= 0, "");
+
+        /* ZIP：写一个真 zip（用 Python zipfile 另行校验；这里先验头尾与 crc32） */
+        const zbuf = createZipBuffer([
+            { name: "文章/文章.md", data: Buffer.from("# 中文标题\n正文", "utf8") },
+            { name: "文章/files/a.txt", data: Buffer.from("hello zip", "utf8") },
+        ], new Date(2026, 11, 23, 14, 30, 0));
+        ok("ZIP 生成：本地头 PK\\x03\\x04 / 中央目录 PK\\x01\\x02 / EOCD PK\\x05\\x06",
+            zbuf.slice(0, 4).toString("hex") === "504b0304" && zbuf.indexOf(Buffer.from("504b0102", "hex")) > 0 &&
+            zbuf.slice(-22, -18).toString("hex") === "504b0506" && zbuf.length > 100, "len=" + zbuf.length);
+        ok("ZIP 文件名用 UTF-8 且两个条目都在",
+            zbuf.indexOf(Buffer.from("文章/文章.md", "utf8")) > 0 &&
+            zbuf.indexOf(Buffer.from("文章/files/a.txt", "utf8")) > 0, "");
+        ok("crc32 已知值校验（\"123456789\" = 0xcbf43926）",
+            P.crc32(Buffer.from("123456789", "utf8")).toString(16) === "cbf43926", "");
+
+        /* 导出路径弹窗：打开时预填上次目录，标题/提示/按钮都在 */
+        const fpModal = new P.FinderPanel({ app, plugin: { index: idx, settings: { exportDir: "D:/__out_test" } }, containerEl: harness.makeEl() });
+        const em = fpModal.exportScopeZip({ kind: "folder", rel: "01运维" });
+        ok("打包入口弹出路径选择窗，默认填上次目录",
+            !!em && !!em.inputEl && em.inputEl.value === "D:/__out_test" &&
+            textOf(em.contentEl).indexOf("打包文章为压缩包") >= 0 &&
+            textOf(em.contentEl).indexOf("共 2 篇文章") >= 0,
+            em && em.inputEl ? em.inputEl.value : "无弹窗");
+        if (em) em.close();
+
+        /* 摘要重置：测试里别污染 navigator 给后面的用例 */
+        try { delete global.navigator; } catch (e) { }
     }
 
     console.log("\n" + "=".repeat(48));

@@ -1409,3 +1409,37 @@
     gap: 6px;
     margin-top: 6px;
 }
+
+/* ---- 打包导出路径弹窗（4.6.0） ---- */
+.qf-export h3 {
+    margin: 0 0 8px;
+}
+
+.qf-export .qf-export-summary {
+    margin: 0 0 6px;
+    color: var(--text-normal);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.qf-export .qf-export-hint {
+    margin: 0 0 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.qf-export .qf-export-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 13px;
+}
+
+.qf-export .qf-export-target {
+    margin: 8px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    word-break: break-all;
+}

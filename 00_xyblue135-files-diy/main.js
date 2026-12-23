@@ -76,6 +76,9 @@ const DEFAULT_SETTINGS = {
      * metaCardInNote = 打开文章时显示；metaCardOpen = 卡片里长字段（长摘要/点评/问答）默认展开。 */
     metaCardInNote: true,
     metaCardOpen: false,
+
+    /* 打包导出（PDF / ZIP）产物目录："" = 用系统 下载/files-diy-export；每次导出弹窗会记住你填的目录 */
+    exportDir: "",
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -1827,15 +1830,32 @@ function metaFixIssues(item) {
     return out;
 }
 
-const META_FIX_FILTER_TITLE = "复制筛选结果 · 元数据补全提示词";
+const META_FIX_MENU_TITLES = {
+    scopeFill: "复制AI提示词文本将该文章或文件夹的json数据补全",
+    scopeUpdate: "复制AI提示词文本将该文章或文件夹的json数据更新",
+    filterFill: "复制AI提示词文本将该筛选文章的json数据补全",
+    filterUpdate: "复制AI提示词文本将该筛选文章的json数据更新",
+};
+
+/* 更新模式下清单里给 AI 看的「现状」一行，帮它判断哪些字段老了 */
+function metaFixCurrentLine(it) {
+    const val = (v) => (v == null || v === "" ? "null" : String(v));
+    const bits = ["status=" + val(it.status), "AI_freshness=" + val(it.freshness)];
+    if (it.verified) bits.push("AI_last_verified=" + (typeof fmtDateTime === "function" ? fmtDateTime(it.verified) : String(it.verified)));
+    else bits.push("AI_last_verified=null");
+    if (it.updated) bits.push("updated=" + (typeof fmtDateTime === "function" ? fmtDateTime(it.updated) : String(it.updated)));
+    return bits.join(" · ");
+}
 
 /* 拼完整提示词。target：
  *   { kind: "folder", rel }        这个目录（含子目录）
  *   { kind: "note", rel }          单篇
  *   { kind: "filter", rels: [] }   当前筛选命中的全部笔记（只从空白处右键进；opts.scopeLabel 写筛选条件原文）
+ * opts.mode: "fill"（补全，默认）| "update"（更新 / 复核旧元数据）
  * rel 是相对库根的完整路径（含白名单前缀），跟索引里的 item.rel 一致。 */
 function buildMetaFixPrompt(index, target, opts) {
     const o = opts || {};
+    const mode = o.mode === "update" ? "update" : "fill";
     const t = target || {};
     const kind = t.kind === "note" ? "note" : (t.kind === "filter" || t.kind === "list") ? "filter" : "folder";
     const rel = String(t.rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -1851,15 +1871,18 @@ function buildMetaFixPrompt(index, target, opts) {
     const rows = [];
     const counts = {};
     for (const k of META_FIX_KINDS) counts[k] = 0;
+    let issueCount = 0;
     for (const it of items) {
         const issues = metaFixIssues(it);
-        if (!issues.length) continue;
-        rows.push({ rel: it.rel, issues });
+        if (issues.length) issueCount += 1;
         for (const line of issues) {
             for (const k of META_FIX_KINDS) {
                 if (line.indexOf(k) === 0) { counts[k] += 1; break; }
             }
         }
+        /* 补全只列有问题的；更新要刷新范围内全部文章，所以每篇都列 */
+        if (mode === "fill" && !issues.length) continue;
+        rows.push({ rel: it.rel, issues, item: it });
     }
     const scopeLabel = String(o.scopeLabel || "").replace(/\s+/g, " ").trim().slice(0, 160);
     const scopeLine = kind === "note"
@@ -1872,21 +1895,19 @@ function buildMetaFixPrompt(index, target, opts) {
     const listLines = [];
     rows.forEach((r, i) => {
         listLines.push((i + 1) + ". " + r.rel);
+        if (mode === "update") listLines.push("   - 现状：" + metaFixCurrentLine(r.item || {}));
         for (const line of r.issues) listLines.push("   - " + line);
+        if (mode === "update" && !r.issues.length) listLines.push("   - 体检无问题：仍按正文重新复核 10 个 AI_ 字段");
     });
-    const parts = [
-        "你是我的 Obsidian 笔记库的「元数据补全」助手。我的库由 00_xyblue135-files-diy 插件管理：" +
-        "每篇文章一个目录（「名字/名字.md」），元数据单独存在同目录的「files/metadata.json」里。" +
-        "下面是插件在这个路径下体检出来的问题，请逐篇把它们修好，并把清单里每篇的 10 个 AI_ 字段全都写齐/更新（见硬规则 5）。",
-        "",
-        "【范围】",
-        "- 库根：" + (root || "（未提供；下面路径都相对库根）"),
-        "- 本次范围：" + scopeLine,
-        "- 范围内共 " + items.length + " 篇，其中 " + rows.length + " 篇有问题。" +
-        (rows.length ? "清单没列到的文章不要动。" : "没有问题。"),
-        "- 问题统计：" + (statParts.length ? statParts.join(" · ") : "无"),
-        "",
-        "【硬规则】",
+
+    const isUpdate = mode === "update";
+    const modeLabel = isUpdate ? "更新" : "补全";
+    const listTitle = isUpdate ? "【更新清单】（范围内全部文章）" : "【问题清单】";
+    const listEmpty = isUpdate
+        ? "（范围内没有文章）"
+        : "（无：该范围内所有文章都通过了这 8 类体检）";
+
+    const hardRules = [
         "1. 元数据只写进 <文章目录>/files/metadata.json。**不要给 .md 加 frontmatter，不要改正文**。",
         "2. metadata.json 顶层是固定的 14 键 JSON 对象（顺序照旧，不增不减）：",
         "   - status: \"done\" | \"undone\"（工作流状态，不是 AI 内容）",
@@ -1908,29 +1929,455 @@ function buildMetaFixPrompt(index, target, opts) {
         "5. **其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准**：AI_last_verified、AI_title、AI_tags、AI_freshness、" +
         "AI_technical_depth、AI_freshness_note、AI_summary_short、AI_summary_long、AI_take、AI_qa ——",
         "   - 现在是 null / 缺失的：必须通读正文补上，不能放着不管；",
-        "   - 已有值但和正文不符、或明显是旧内容 / 占位 / 太敷衍的：按正文改成准确的；",
-        "   - 已有值且仍准确的：保留原值，不用重写；",
+        isUpdate
+            ? "   - 已有值的：**也要逐项按当前正文重新复核**。与正文不符、内容已过时、明显是旧模型/占位/敷衍的，一律改成准确的新内容；仍然准确的可以保留，但 AI_last_verified 和时效判断要刷新；"
+            : "   - 已有值但和正文不符、或明显是旧内容 / 占位 / 太敷衍的：按正文改成准确的；已有值且仍准确的：保留原值，不用重写；",
         "   - **不要因为「这篇不缺元」或「只缺 4 个核心键」就把 AI_last_verified / AI_freshness_note / AI_summary_long / AI_take / AI_qa 留成 null**——它们同样是交付内容。",
-        "   - AI_last_verified 每次复核都写成你收到提示词当天的日期（ISO 8601 带 +08:00，如 \"2026-12-23T01:30:00.000+08:00\"），不要留空、不要写未来时间。",
+        "   - AI_last_verified 每次复核都写成你收到提示词当天的日期（ISO 8601 带 +08:00，如 \"2026-12-23T14:30:00.000+08:00\"），不要留空、不要写未来时间。",
         "6. 写出来的必须是合法 JSON（无注释、无尾逗号）；多出来的未知键按下面规则处理。",
-        "",
-        "【按问题怎么修】",
+    ];
+
+    const fixRules = [
         "- 缺元（10 个 AI_ 字段缺任意一项，清单里已列出缺哪几个）：通读全文把缺的逐项补齐，别只看文件名；AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa 缺一不可（按硬规则 5，10 个字段全部写齐）。",
         "- 键名错误（清单里带「疑似」的未知键）：把错键改成对应的标准键，值带过去；标准键已有合规值就保留合规值，两边都有信息就合并。看不出对应哪个标准键的：不要删，原样留着并在回报里说明。",
         "- 内容校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
         "- 名字格式：文件名 / 目录名含空格、保留字符或过长 —— 只给建议，**不要自动改名、不要移动文件**。",
         "- 异名：文件名 ≠ 所在文件夹名 —— 只报告，**不要自动移动**。",
-        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，但其余 10 个 AI_ 字段照常按硬规则 5 补全 / 更新。",
+        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，但其余 10 个 AI_ 字段照常按硬规则 5 " + modeLabel + "。",
         "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note；10 个 AI_ 字段全部按最新正文再核一遍（含 AI_last_verified 写今天）。",
         "- 空壳（token_count < 50，正文几乎为空）：**不要凭空编正文或摘要**；可以按文件名 / 目录名给出 AI_title（以及确实能确定的信息），AI_summary_short / AI_summary_long / AI_take / AI_qa 保持 null，并在回报里注明「空壳，等作者补正文」。",
+    ];
+
+    const updateFocus = [
+        "【更新重点】",
+        "- 这次是「更新」不是「只补空」：清单里**每一篇**都要通读当前正文，把 10 个 AI_ 字段按现在的内容重新评估；哪怕体检没报问题也要复核。",
+        "- 重点刷新时效：按正文内容是否还准确、依赖的信息是否可能过期，重新判 AI_freshness（fresh / partial / stale），并重写 AI_freshness_note 说明理由。",
+        "- AI_last_verified 一律写成今天（ISO 8601 带 +08:00）。",
+        "- AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_summary_long / AI_take / AI_qa 过时或不准的要改写；仍然准确的可保留，但不得放着旧摘要不管。",
+        "- 不编造正文里没有的事实；空壳仍按上面「空壳」规则处理。",
+        "",
+    ];
+
+    const parts = [
+        isUpdate
+            ? "你是我的 Obsidian 笔记库的「元数据更新」助手。我的库由 00_xyblue135-files-diy 插件管理：" +
+              "每篇文章一个目录（「名字/名字.md」），元数据单独存在同目录的「files/metadata.json」里。" +
+              "这次不是只补缺失字段：下面的文章元数据可能已经老了，请逐篇通读当前正文，把 10 个 AI_ 字段重新复核并更新到与正文一致（见硬规则 5 和更新重点）。"
+            : "你是我的 Obsidian 笔记库的「元数据补全」助手。我的库由 00_xyblue135-files-diy 插件管理：" +
+              "每篇文章一个目录（「名字/名字.md」），元数据单独存在同目录的「files/metadata.json」里。" +
+              "下面是插件在这个路径下体检出来的问题，请逐篇把它们补全、修正，并把清单里每篇的 10 个 AI_ 字段全都写齐（见硬规则 5）。",
+        "",
+        "【范围】",
+        "- 库根：" + (root || "（未提供；下面路径都相对库根）"),
+        "- 本次范围：" + scopeLine,
+        "- 本次任务：" + (isUpdate
+            ? "更新（按当前正文重新复核并刷新 10 个 AI_ 字段；范围内每篇都处理）"
+            : "补全（缺的补上、错的改对，10 个 AI_ 字段缺一不可）"),
+        "- 范围内共 " + items.length + " 篇，其中 " + issueCount + " 篇体检有问题。" +
+            (isUpdate
+                ? "更新模式下清单列出范围内全部 " + items.length + " 篇。"
+                : (rows.length ? "清单没列到的文章不要动。" : "没有问题。")),
+        "- 问题统计：" + (statParts.length ? statParts.join(" · ") : "无"),
+        "",
+        "【硬规则】",
+        ...hardRules,
+        "",
+    ];
+    if (isUpdate) parts.push(...updateFocus);
+    parts.push(
+        "【按问题怎么修】",
+        ...fixRules,
         "",
         "【改完回报】每篇一行：<md 相对库根路径> → 已改：…（逐项列出 10 个 AI_ 字段里写/改了什么，带条数）｜ 未改：status / visibility / updated / token_count（保持原值）＋其它没动的原因",
         "",
-        "【问题清单】",
-        rows.length ? listLines.join("\n") : "（无：该范围内所有文章都通过了这 8 类体检）",
-    ];
+        listTitle,
+        rows.length ? listLines.join("\n") : listEmpty
+    );
     const text = parts.join("\n");
-    return { text, chars: text.length, total: items.length, issueNotes: rows.length, counts, rows, scope: rel || scopeLabel, kind };
+    return {
+        text, chars: text.length, total: items.length, issueNotes: issueCount,
+        notes: rows.length, mode, counts, rows, scope: rel || scopeLabel, kind,
+    };
+}
+
+/* ---------------- 右键菜单统一形状（4.6.0） ----------------
+ * 目录行 / 笔记行 / 空白处共用同一张菜单（14 项 + 3 条分隔线），只是按落点置灰：
+ *   ① 笔记区  创建笔记 / 创建笔记-AI建议目录 / 删除笔记
+ *   ② 复制打包 复制文章（无/含元数据）/ 打包 PDF / 打包 ZIP
+ *   ③ 文件夹区 创建文件夹 / 打开文件夹目录位置 / 删除文件夹
+ *   ④ AI 提示词 4 个（文章或文件夹补全/更新、筛选结果补全/更新）
+ * 每个分区统一用一个图标，避免同一组里花里胡哨。 */
+const MENU_TITLES = {
+    newNote: "创建笔记-附带元数据模板",
+    newNoteAi: "创建笔记-附带元数据模板-AI建议目录",
+    delNote: "删除笔记-附带删除关联files文件",
+    copyNoMeta: "复制文章-无元数据",
+    copyWithMeta: "复制文章-包含元数据",
+    pdf: "打包文章为pdf",
+    zip: "打包文章-将files文件和md文章打包为压缩包格式",
+    newFolder: "创建文件夹",
+    openFolder: "打开文件夹目录位置",
+    delFolder: "删除文件夹-附带删除关联files文件",
+    aiFill: META_FIX_MENU_TITLES.scopeFill,
+    aiUpdate: META_FIX_MENU_TITLES.scopeUpdate,
+    aiFilterFill: META_FIX_MENU_TITLES.filterFill,
+    aiFilterUpdate: META_FIX_MENU_TITLES.filterUpdate,
+};
+const MENU_ICONS = {
+    note: "file-text",      // 分区①
+    copy: "package",        // 分区②
+    folder: "folder",       // 分区③
+    ai: "sparkles",         // 分区④
+};
+
+/* ---------------- 打包导出（PDF / ZIP）纯工具 ----------------
+ * 插件本体不联网；导出是本地动作：
+ *   - PDF：把 md 渲染成 HTML，再用本机 Edge / Chrome 的 headless print-to-pdf 落盘
+ *   - ZIP：纯 Node zlib 写标准 zip（存储 + deflate），不引第三方库
+ * 产物目录每次弹窗让你填，默认 = 上次用过的目录，没有就用 下载/files-diy-export。 */
+function nodeRequire(name) {
+    try {
+        const req = (typeof require === "function" && require) ||
+            (typeof window !== "undefined" && window.require) || null;
+        return req ? req(name) : null;
+    } catch (e) { return null; }
+}
+
+function sanitizeFileName(name) {
+    const s = String(name == null ? "" : name).replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
+    return s.replace(/^\.+|\.+$/g, "") || "untitled";
+}
+
+function defaultExportDir(settings) {
+    const s = settings || {};
+    const saved = typeof s.exportDir === "string" ? s.exportDir.trim() : "";
+    if (saved) return saved.replace(/\\/g, "/").replace(/\/+$/, "");
+    const path = nodeRequire("path"), os = nodeRequire("os"), fs = nodeRequire("fs");
+    if (!path || !os) return "";
+    let home = "";
+    try { home = os.homedir(); } catch (e) { home = ""; }
+    if (!home) return "";
+    const cands = [path.join(home, "Downloads"), path.join(home, "Desktop"), home];
+    let base = home;
+    for (const c of cands) {
+        try { if (fs && fs.existsSync(c)) { base = c; break; } } catch (e) { }
+    }
+    return path.join(base, "files-diy-export").replace(/\\/g, "/");
+}
+
+function resolveExportDir(input, vaultBase, settings) {
+    const path = nodeRequire("path"), os = nodeRequire("os");
+    let dir = String(input == null ? "" : input).trim();
+    if (!dir) dir = defaultExportDir(settings);
+    if (!path) return dir.replace(/\\/g, "/");
+    if (dir === "~" || dir.indexOf("~/") === 0 || dir.indexOf("~\\") === 0) {
+        try { dir = path.join(os.homedir(), dir.slice(1)); } catch (e) { }
+    }
+    if (!path.isAbsolute(dir)) {
+        const base = String(vaultBase || "").trim();
+        dir = base ? path.join(base, dir) : path.resolve(dir);
+    }
+    return path.normalize(dir).replace(/[\\/]+$/, "").replace(/\\/g, "/");
+}
+
+/* 导出范围 -> 文章条目（只含索引里的 .md 笔记） */
+function collectExportArticles(index, target) {
+    const t = target || {};
+    const items = (index && index.items) || [];
+    if (t.kind === "note") {
+        const rel = String(t.rel || "").replace(/\\/g, "/");
+        const hit = items.find((it) => it.rel === rel) || t.item || null;
+        return hit ? [hit] : [];
+    }
+    if (t.kind === "folder") {
+        const rel = String(t.rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!rel) return items.slice();
+        return items.filter((it) => it.rel === rel || it.rel.indexOf(rel + "/") === 0);
+    }
+    return [];
+}
+
+/* 极简 markdown -> HTML（Obsidian 渲染器不可用时的兜底；测试也用它保证确定性） */
+function markdownLiteToHtml(md) {
+    const src = String(md == null ? "" : md).replace(/\r\n?/g, "\n");
+    const lines = src.split("\n");
+    const inline = (s) => escapeHtml(s)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2">')
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+    const out = [];
+    let inCode = false, code = [];
+    let para = [];
+    let list = null;
+    const flushPara = () => {
+        if (para.length) { out.push("<p>" + inline(para.join(" ")) + "</p>"); para = []; }
+    };
+    const closeList = () => {
+        if (list) { out.push("</" + list + ">"); list = null; }
+    };
+    for (const raw of lines) {
+        const line = raw.replace(/\s+$/, "");
+        if (/^```/.test(line)) {
+            if (inCode) {
+                out.push("<pre><code>" + escapeHtml(code.join("\n")) + "</code></pre>");
+                inCode = false; code = [];
+            } else {
+                flushPara(); closeList();
+                inCode = true; code = [];
+            }
+            continue;
+        }
+        if (inCode) { code.push(raw); continue; }
+        if (!line.trim()) { flushPara(); closeList(); continue; }
+        const hm = /^(#{1,6})\s+(.*)$/.exec(line);
+        if (hm) {
+            flushPara(); closeList();
+            const lv = Math.min(6, hm[1].length + 1);      // 导出时文章标题是 h1，正文标题降一级
+            out.push("<h" + lv + ">" + inline(hm[2]) + "</h" + lv + ">");
+            continue;
+        }
+        if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { flushPara(); closeList(); out.push("<hr>"); continue; }
+        const lm = /^\s*[-*+]\s+(.*)$/.exec(line);
+        if (lm) {
+            flushPara();
+            if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
+            out.push("<li>" + inline(lm[1]) + "</li>");
+            continue;
+        }
+        const om = /^\s*\d+\.\s+(.*)$/.exec(line);
+        if (om) {
+            flushPara();
+            if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
+            out.push("<li>" + inline(om[1]) + "</li>");
+            continue;
+        }
+        closeList();
+        para.push(line.trim());
+    }
+    if (inCode) out.push("<pre><code>" + escapeHtml(code.join("\n")) + "</code></pre>");
+    flushPara(); closeList();
+    return out.join("\n");
+}
+
+function rewriteAssetUrls(html, vaultBase) {
+    const base = String(vaultBase || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const baseUrl = base ? "file:///" + encodeURI(base.replace(/^\/+/, "")) : "";
+    return String(html || "").replace(/\b(src|href)="app:\/\/[^"\/]+\/([^"]*)"/g, (m, attr, p) => {
+        let s = p;
+        try { s = decodeURIComponent(p); } catch (e) { }
+        s = s.replace(/\\/g, "/");
+        if (/^[A-Za-z]:\//.test(s)) return attr + '="file:///' + encodeURI(s) + '"';
+        if (s.charAt(0) === "/") return attr + '="file:///' + encodeURI(s.replace(/^\/+/, "")) + '"';
+        if (baseUrl) return attr + '="' + baseUrl + "/" + encodeURI(s) + '"';
+        return m;
+    });
+}
+
+/* 多篇合成一份 HTML；每篇一个 <section class="doc">，打印时另起一页 */
+function buildExportHtml(title, sections, opts) {
+    const o = opts || {};
+    const secs = Array.isArray(sections) ? sections : [];
+    const body = secs.map((s) => {
+        const t = escapeHtml(s.title || title || "");
+        return '<section class="doc">' +
+            (t ? '<h1 class="doc-title">' + t + '</h1>' : "") +
+            (s.html || "") + "</section>";
+    }).join("\n");
+    const docTitle = escapeHtml(title || (secs[0] && secs[0].title) || "导出");
+    const css = [
+        "@page { size: A4; margin: 16mm 14mm; }",
+        "* { box-sizing: border-box; }",
+        "body { margin: 0; color: #1f2328; background: #fff; font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'SimSun', sans-serif; font-size: 14px; line-height: 1.75; }",
+        ".doc + .doc { page-break-before: always; }",
+        ".doc-title { font-size: 24px; line-height: 1.35; margin: 0 0 18px; padding-bottom: 8px; border-bottom: 2px solid #d0d7de; }",
+        "h2 { font-size: 19px; margin: 22px 0 10px; } h3 { font-size: 16px; margin: 18px 0 8px; } h4,h5,h6 { font-size: 14px; margin: 14px 0 6px; }",
+        "p { margin: 8px 0; } ul, ol { padding-left: 24px; margin: 8px 0; } li { margin: 3px 0; }",
+        "a { color: #0969da; text-decoration: none; word-break: break-all; }",
+        "code { font-family: Consolas, 'Cascadia Code', 'Courier New', monospace; font-size: 12.5px; background: #f3f4f6; padding: 1px 4px; border-radius: 3px; }",
+        "pre { background: #f6f8fa; border: 1px solid #e5e7eb; border-radius: 4px; padding: 10px 12px; overflow: hidden; white-space: pre-wrap; word-break: break-word; page-break-inside: avoid; }",
+        "pre code { background: transparent; padding: 0; font-size: 12px; line-height: 1.55; }",
+        "blockquote { margin: 10px 0; padding: 4px 12px; border-left: 3px solid #d0d7de; color: #57606a; background: #fafbfc; }",
+        "table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 12.5px; } th, td { border: 1px solid #d0d7de; padding: 5px 8px; text-align: left; vertical-align: top; word-break: break-word; } th { background: #f3f4f6; }",
+        "img { max-width: 100%; max-height: 220mm; height: auto; }",
+        ".callout { border-left: 3px solid #0969da; background: #f0f7ff; padding: 6px 10px; margin: 10px 0; }",
+        "hr { border: 0; border-top: 1px solid #d0d7de; margin: 16px 0; }",
+    ].join("\n");
+    return "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">" +
+        "<title>" + docTitle + "</title><style>\n" + css + "\n</style></head><body>\n" +
+        body + "\n</body></html>\n";
+}
+
+/* ---- ZIP 写入器（纯 Node，无依赖）：UTF-8 文件名 + deflate（大文件才压） ---- */
+let CRC_TABLE = null;
+function crc32(buf) {
+    if (!CRC_TABLE) {
+        CRC_TABLE = new Int32Array(256);
+        for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            CRC_TABLE[n] = c;
+        }
+    }
+    let crc = -1;
+    for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ buf[i]) & 0xFF];
+    return (crc ^ -1) >>> 0;
+}
+
+function createZipBuffer(entries, date) {
+    const zlib = nodeRequire("zlib");
+    const list = Array.isArray(entries) ? entries : [];
+    const d = date instanceof Date ? date : new Date();
+    const dosTime = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((Math.floor(d.getSeconds() / 2)) & 31);
+    const dosDate = (((Math.max(1980, d.getFullYear()) - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
+    const chunks = [];
+    const central = [];
+    let offset = 0;
+    for (const e of list) {
+        const name = String(e && e.name || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!name) continue;
+        const nameBuf = Buffer.from(name, "utf8");
+        const data = Buffer.isBuffer(e.data) ? e.data : Buffer.from(String(e.data == null ? "" : e.data), "utf8");
+        const crc = crc32(data);
+        let comp = data, method = 0;
+        if (zlib && data.length > 64) {
+            try {
+                const z = zlib.deflateRawSync(data, { level: 6 });
+                if (z.length < data.length) { comp = z; method = 8; }
+            } catch (err) { }
+        }
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0x0800, 6);              // UTF-8 文件名
+        lh.writeUInt16LE(method, 8);
+        lh.writeUInt16LE(dosTime, 10);
+        lh.writeUInt16LE(dosDate, 12);
+        lh.writeUInt32LE(crc, 14);
+        lh.writeUInt32LE(comp.length, 18);
+        lh.writeUInt32LE(data.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        lh.writeUInt16LE(0, 28);
+        chunks.push(lh, nameBuf, comp);
+
+        const ch = Buffer.alloc(46);
+        ch.writeUInt32LE(0x02014b50, 0);
+        ch.writeUInt16LE(20, 4);
+        ch.writeUInt16LE(20, 6);
+        ch.writeUInt16LE(0x0800, 8);
+        ch.writeUInt16LE(method, 10);
+        ch.writeUInt16LE(dosTime, 12);
+        ch.writeUInt16LE(dosDate, 14);
+        ch.writeUInt32LE(crc, 16);
+        ch.writeUInt32LE(comp.length, 20);
+        ch.writeUInt32LE(data.length, 24);
+        ch.writeUInt16LE(nameBuf.length, 28);
+        ch.writeUInt16LE(0, 30);
+        ch.writeUInt16LE(0, 32);
+        ch.writeUInt16LE(0, 34);
+        ch.writeUInt16LE(0, 36);
+        ch.writeUInt32LE(0, 38);
+        ch.writeUInt32LE(offset, 42);
+        central.push(ch, nameBuf);
+        offset += 30 + nameBuf.length + comp.length;
+    }
+    let cdSize = 0;
+    for (const b of central) cdSize += b.length;
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(0, 4);
+    end.writeUInt16LE(0, 6);
+    end.writeUInt16LE(list.length, 8);
+    end.writeUInt16LE(list.length, 10);
+    end.writeUInt32LE(cdSize, 12);
+    end.writeUInt32LE(offset, 16);
+    end.writeUInt16LE(0, 20);
+    return Buffer.concat(chunks.concat(central, [end]));
+}
+
+/* 读磁盘目录 -> zip 条目。baseAbs 是文章目录 / 文件夹；条目名保留它作为顶层目录名 */
+function collectZipEntries(fs, path, baseAbs) {
+    const entries = [];
+    const parent = path.dirname(baseAbs);
+    const stat = fs.statSync(baseAbs);
+    if (stat.isFile()) {
+        entries.push({ name: path.basename(baseAbs), data: fs.readFileSync(baseAbs) });
+        return entries;
+    }
+    const walk = (dir) => {
+        let ents;
+        try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+        ents.sort((a, b) => a.name.localeCompare(b.name));
+        for (const e of ents) {
+            if (e.name === ".git" || e.name === ".DS_Store" || e.name === "node_modules") continue;
+            const abs = path.join(dir, e.name);
+            if (e.isDirectory()) walk(abs);
+            else if (e.isFile()) {
+                entries.push({
+                    name: path.relative(parent, abs).replace(/\\/g, "/"),
+                    data: fs.readFileSync(abs),
+                });
+            }
+        }
+    };
+    walk(baseAbs);
+    return entries;
+}
+
+/* 找本机可用于 headless 打印 PDF 的浏览器（Edge / Chrome） */
+function findPdfBrowser() {
+    const fs = nodeRequire("fs"), path = nodeRequire("path");
+    if (!fs || !path) return "";
+    const env = process.env && process.env.FILES_DIY_PDF_BROWSER;
+    if (env && fs.existsSync(env)) return env;
+    const pf = process.env.ProgramFiles || "C:/Program Files";
+    const pf86 = process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)";
+    const local = process.env.LOCALAPPDATA || "";
+    const cands = [
+        path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+        path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+        local ? path.join(local, "Google", "Chrome", "Application", "chrome.exe") : "",
+    ].filter(Boolean);
+    for (const p of cands) {
+        try { if (fs.existsSync(p)) return p; } catch (e) { }
+    }
+    return "";
+}
+
+function runPdfBrowser(browser, htmlPath, pdfPath) {
+    return new Promise((resolve, reject) => {
+        const cp = nodeRequire("child_process"), fs = nodeRequire("fs"),
+            os = nodeRequire("os"), path = nodeRequire("path"), url = nodeRequire("url");
+        if (!cp || !fs || !path || !url) return reject(new Error("当前环境缺少 Node 模块"));
+        if (fs.existsSync(pdfPath)) { try { fs.unlinkSync(pdfPath); } catch (e) { } }
+        const profile = path.join(os.tmpdir(), "files-diy-pdf-profile-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
+        const args = [
+            "--headless=new", "--disable-gpu", "--no-sandbox",
+            "--no-pdf-header-footer", "--virtual-time-budget=5000",
+            "--user-data-dir=" + profile,
+            "--print-to-pdf=" + pdfPath,
+            url.pathToFileURL(htmlPath).href,
+        ];
+        let done = false;
+        const finish = (err) => {
+            if (done) return;
+            done = true;
+            try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) { }
+            if (err) reject(err);
+            else resolve(pdfPath);
+        };
+        try {
+            cp.execFile(browser, args, { windowsHide: true, timeout: 90000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+                try {
+                    if (fs.existsSync(pdfPath) && fs.statSync(pdfPath).size > 0) return finish(null);
+                } catch (e) { }
+                finish(new Error("浏览器没有产出 PDF：" + String(stderr || (err && err.message) || err || "").slice(0, 300)));
+            });
+        } catch (err) { finish(err); }
+    });
 }
 
 /* ---------------- 面板主体（左侧栏视图 / 弹窗 共用） ----------------
@@ -2821,64 +3268,58 @@ class FinderPanel {
         return row;
     }
 
-    /* 目录行右键：只放跟「这个目录」有关的动作。
-     * 「创建文件夹」放在最前 —— 它最短、最常做（建个分类再往里写），
-     * 和「创建笔记」挨着，建完立刻能在树上看到那一行。
-     * 「创建笔记 - 附带元数据模板」写全：建的时候顺手落 14 键 metadata.json，不是空壳。 */
-    folderMenu(e, node) {
-        e.preventDefault();
-        const rel = node.relPath || "";
-        const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus")
-            .onClick(() => this.openFolderBar(rel)));
-        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus")
-            .onClick(() => this.openNewBar(rel)));
-        /* 紧挨着「创建笔记」：不确定该放哪时，先要一份可复制的结构 + 提示词，
-         * 库外问完 AI 再把路径粘回来（插件本身不联网）。 */
-        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
-            .onClick(() => this.openAiSuggest()));
-        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open")
-            .onClick(() => this.openFolderLocation(rel)));
-        menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2")
-            .onClick(() => this.confirmDeleteFolder(node)));
-        /* 体检 + 补全：把这个目录（含子目录）下 8 类问题 + schema 2 口径 + 修复规则拼好，
-         * 插件不联网，用户复制走交给能读写库的 AI（跟「复制文章」同一个用法）。 */
-        menu.addSeparator();
-        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
-            .onClick(() => this.copyMetaFixPrompt({ kind: "folder", rel })));
-        /* 「整个筛选结果」那项只属于空白处；点在某一行上时置灰 ——
-         * 行上的右键已经给了这个目录自己的范围，不该顺手把筛选里别处的文章也带进去。 */
-        menu.addItem((i) => i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks").setDisabled(true));
-        menu.showAtMouseEvent(e);
-    }
-
-    /* 空白处右键。刻意保留灰掉的项：菜单形状和右键目录一样，
-     * 灰 = 「这件事需要先点中一个目录 / 一篇笔记」，不是「不支持」。
-     * 「创建文件夹」也灰：建在哪一层得先点中那个目录，空白处没有落点。 */
-    blankMenu(e) {
+    /* 统一右键菜单：目录行 / 笔记行 / 空白处形状完全一致（14 项 + 3 条分隔线），
+     * 不同的只是按落点置灰。每个分区统一用一个图标。 */
+    buildContextMenu(e, kind, data) {
         if (e && e.preventDefault) e.preventDefault();
+        const d = data || {};
+        const isNote = kind === "note";
+        const isFolder = kind === "folder";
+        const isBlank = !isNote && !isFolder;
+        const folderRel = isFolder ? String((d.node && d.node.relPath) || "") : "";
+        const noteRel = isNote ? String((d.item && d.item.rel) || "") : "";
+        const target = isNote ? { kind: "note", rel: noteRel } : { kind: "folder", rel: folderRel };
         const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("创建文件夹").setIcon("folder-plus").setDisabled(true));
-        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus").setDisabled(true));
-        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
-            .onClick(() => this.openAiSuggest()));
-        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open").setDisabled(true));
-        menu.addItem((i) => i.setTitle("删除目录").setIcon("trash-2").setDisabled(true));
-        menu.addSeparator();
-        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy").setDisabled(true));
-        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy").setDisabled(true));
-        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list").setDisabled(true));
-        /* 空白处唯一能让「复制元数据补全提示词」生效的地方：一次性拿走当前筛选命中的
-         * 全部文章（比如点了「缺元」按钮之后）。没有在筛选（筛选结果为空）时置灰。 */
-        const fRels = this.filteredRels();
-        menu.addItem((i) => {
-            i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks");
-            if (fRels.length) i.onClick(() => this.copyFilteredMetaFixPrompt());
-            else i.setDisabled(true);
+        const add = (title, icon, disabled, fn) => menu.addItem((i) => {
+            i.setTitle(title).setIcon(icon);
+            if (disabled) i.setDisabled(true);
+            else if (typeof fn === "function") i.onClick(fn);
         });
+        /* 分区①：笔记（每个分区统一用同一个图标） */
+        add(MENU_TITLES.newNote, MENU_ICONS.note, isBlank, () => {
+            if (isFolder) this.openNewBar(folderRel);
+            else if (isNote) this.openNewBar(this.newNoteParentOf(d.item));
+        });
+        add(MENU_TITLES.newNoteAi, MENU_ICONS.note, false, () => this.openAiSuggest());
+        add(MENU_TITLES.delNote, MENU_ICONS.note, !isNote, () => this.confirmDeleteNote(d.item));
+        menu.addSeparator();
+        /* 分区②：复制 / 打包 */
+        add(MENU_TITLES.copyNoMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, false));
+        add(MENU_TITLES.copyWithMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, true));
+        add(MENU_TITLES.pdf, MENU_ICONS.copy, isBlank, () => this.exportScopePdf(target));
+        add(MENU_TITLES.zip, MENU_ICONS.copy, isBlank, () => this.exportScopeZip(target));
+        menu.addSeparator();
+        /* 分区③：文件夹 */
+        const newFolderRel = isFolder ? folderRel : (isNote ? this.newNoteParentOf(d.item) : "");
+        add(MENU_TITLES.newFolder, MENU_ICONS.folder, isBlank, () => this.openFolderBar(newFolderRel));
+        const openRel = isFolder ? folderRel : (isNote ? String(d.item.dirRel || "") : "");
+        add(MENU_TITLES.openFolder, MENU_ICONS.folder, isBlank, () => this.openFolderLocation(openRel));
+        add(MENU_TITLES.delFolder, MENU_ICONS.folder, !isFolder, () => this.confirmDeleteFolder(d.node));
+        menu.addSeparator();
+        /* 分区④：AI 提示词（文章/文件夹 补全/更新；筛选结果 补全/更新） */
+        add(MENU_TITLES.aiFill, MENU_ICONS.ai, isBlank, () => this.copyMetaFixPrompt(target, { mode: "fill" }));
+        add(MENU_TITLES.aiUpdate, MENU_ICONS.ai, isBlank, () => this.copyMetaFixPrompt(target, { mode: "update" }));
+        const fRels = this.filteredRels();
+        const filterDisabled = !isBlank || !fRels.length;
+        add(MENU_TITLES.aiFilterFill, MENU_ICONS.ai, filterDisabled, () => this.copyFilteredMetaFixPrompt("fill"));
+        add(MENU_TITLES.aiFilterUpdate, MENU_ICONS.ai, filterDisabled, () => this.copyFilteredMetaFixPrompt("update"));
         menu.showAtMouseEvent(e);
         return menu;
     }
+
+    folderMenu(e, node) { return this.buildContextMenu(e, "folder", { node }); }
+    noteMenu(e, item) { return this.buildContextMenu(e, "note", { item }); }
+    blankMenu(e) { return this.buildContextMenu(e, "blank", {}); }
 
     /* 当前筛选命中的全部笔记 rel（去重、保持筛选结果顺序）。
      * 没在筛选（搜索框为空）→ 空数组；@空目录 这种只命中目录的 / 没有命中 → 也是空数组。 */
@@ -2899,14 +3340,14 @@ class FinderPanel {
     /* 空白处右键「复制筛选结果 · 元数据补全提示词」：把当前筛选命中的全部文章
      * 当成一个范围拼提示词（例如点了「缺元」之后一次拿走 25 篇）。
      * 只拼文本 + 复制，不联网、不改文件。 */
-    copyFilteredMetaFixPrompt() {
+    copyFilteredMetaFixPrompt(mode) {
         const rels = this.filteredRels();
         if (!rels.length) {
-            new obsidian_1.Notice("当前没有筛选结果：先在搜索框里筛出要补的文章（例如 @缺元），再右键空白处");
+            new obsidian_1.Notice("当前没有筛选结果：先在搜索框里筛出要处理的文章（例如 @缺元 / @过时），再右键空白处");
             return null;
         }
         const q = String((this.filter && this.filter.q) || (this.input && this.input.value) || "").trim();
-        return this.copyMetaFixPrompt({ kind: "filter", rels }, { scopeLabel: q });
+        return this.copyMetaFixPrompt({ kind: "filter", rels }, { scopeLabel: q, mode: mode === "update" ? "update" : "fill" });
     }
 
     /* 右键「打开文件夹位置」：目录 -> 打开该目录；笔记 -> 打开它所在目录（文章目录）。
@@ -3238,33 +3679,6 @@ class FinderPanel {
         if (row.el.createSpan) row.el.createSpan({ cls: "qf-recent-dot", attr: { title: "最近打开" } });
     }
 
-    /* 笔记行右键：创建笔记落在这一篇的上一级（分类），不会落进文章目录里再套一层；
-     * 「打开文件夹位置」打开的是这篇笔记自己的目录（文章目录）。 */
-    noteMenu(e, item) {
-        e.preventDefault();
-        const menu = new obsidian_1.Menu();
-        menu.addItem((i) => i.setTitle("创建笔记 - 附带元数据模板").setIcon("file-plus")
-            .onClick(() => this.openNewBar(this.newNoteParentOf(item))));
-        menu.addItem((i) => i.setTitle("创建笔记 · 让 AI 建议目录").setIcon("sparkles")
-            .onClick(() => this.openAiSuggest()));
-        menu.addItem((i) => i.setTitle("打开文件夹位置").setIcon("folder-open")
-            .onClick(() => this.openFolderLocation(item.dirRel || "")));
-        menu.addItem((i) => i.setTitle("删除笔记").setIcon("trash-2")
-            .onClick(() => this.confirmDeleteNote(item)));
-        /* 复制出来喂给 AI 用：写「未完成」和「需复核」的文章时，最常见的下一步
-         * 就是把它整篇贴进网页版 AI。含元数据 = 让 AI 看到 status / 标签 / 摘要，
-         * 更能判断该补什么；不含 = 只给正文，省 token、也避免 AI 被旧摘要带偏。 */
-        menu.addSeparator();
-        menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy")
-            .onClick(() => this.copyArticle(item, true)));
-        menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy")
-            .onClick(() => this.copyArticle(item, false)));
-        menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
-            .onClick(() => this.copyMetaFixPrompt({ kind: "note", rel: item.rel })));
-        menu.addItem((i) => i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks").setDisabled(true));
-        menu.showAtMouseEvent(e);
-    }
-
     /* 复制整篇 / 只复制正文。含元数据 = files/metadata.json 的 JSON 代码块 + 正文；
      * 不含 = 只有正文。两种都把 CRLF 归一成 LF：
      * 粘到网页输入框里带 \r 只会多出看不见的空行。 */
@@ -3321,26 +3735,184 @@ class FinderPanel {
         } catch (e) { return ""; }
     }
 
-    /* 右键「复制元数据补全提示词」：只拼文本 + 复制，不联网、不改任何文件。
-     * 范围内没有笔记 / 没有任何体检问题时就只弹一句，不往剪贴板里塞没用的东西。 */
+    /* 右键「复制 AI 提示词文本」：只拼文本 + 复制，不联网、不改任何文件。
+     * mode = "fill"（补全，默认）| "update"（更新旧元数据）；补全只列有问题的篇，
+     * 更新列范围内全部篇。范围内没笔记就弹一句；补全模式下没有体检问题也不复制。 */
     copyMetaFixPrompt(target, extra) {
         const opts = Object.assign({ vaultRoot: this.vaultBasePath() }, extra || {});
+        const mode = opts.mode === "update" ? "update" : "fill";
         const res = buildMetaFixPrompt(this.index, target, opts);
         const isFilter = !!(target && (target.kind === "filter" || target.kind === "list"));
         if (!res.total) {
             new obsidian_1.Notice(isFilter ? "当前筛选结果里没有笔记（@空目录 这类只命中目录）" : "这个路径下没有笔记");
             return res;
         }
-        if (!res.issueNotes) {
+        if (mode !== "update" && !res.issueNotes) {
             new obsidian_1.Notice(isFilter
                 ? "筛选结果 " + res.total + " 篇都没有体检问题，不用补"
                 : "这个路径下 " + res.total + " 篇都没有体检问题，不用补");
             return res;
         }
         const where = isFilter ? "筛选结果 " : "";
-        this.copyText(res.text, "已复制元数据补全提示词 · " + where + res.issueNotes + " 篇有问题 / 共 "
-            + res.total + " 篇 · " + res.text.length.toLocaleString("zh-CN") + " 字");
+        const label = mode === "update" ? "已复制元数据更新提示词" : "已复制元数据补全提示词";
+        const detail = mode === "update"
+            ? where + res.total + " 篇（体检有问题 " + res.issueNotes + " 篇）"
+            : where + res.issueNotes + " 篇有问题 / 共 " + res.total + " 篇";
+        this.copyText(res.text, label + " · " + detail + " · " + res.text.length.toLocaleString("zh-CN") + " 字");
         return res;
+    }
+
+    /* ---------- 打包导出（PDF / ZIP）：弹窗选路径，默认 = 上次目录 / 下载/files-diy-export ---------- */
+    async readExportMarkdown(item) {
+        const vault = this.app && this.app.vault;
+        try {
+            if (item && item.file && vault && typeof vault.read === "function") return String(await vault.read(item.file));
+        } catch (e) { }
+        try {
+            if (vault && vault.adapter && typeof vault.adapter.read === "function") return String(await vault.adapter.read(item.path));
+        } catch (e) { }
+        try {
+            const fs = nodeRequire("fs");
+            const base = this.vaultBasePath();
+            if (fs && base) return fs.readFileSync(base + "/" + item.path, "utf8");
+        } catch (e) { }
+        return "";
+    }
+
+    async renderExportSection(item) {
+        const raw = await this.readExportMarkdown(item);
+        const body = splitFrontmatter(raw).body;
+        let html = "";
+        try {
+            const MR = obsidian_1.MarkdownRenderer;
+            const comp = typeof obsidian_1.Component === "function" ? new obsidian_1.Component() : null;
+            if (MR && typeof MR.render === "function" && typeof document !== "undefined") {
+                const host = document.createElement("div");
+                if (comp && typeof comp.load === "function") comp.load();
+                await MR.render(this.app, body, host, item.path || "", comp);
+                html = host.innerHTML || "";
+            }
+        } catch (e) { html = ""; }
+        if (!html) html = markdownLiteToHtml(body);
+        html = rewriteAssetUrls(html, this.vaultBasePath());
+        return { title: item.name || item.title || "", html };
+    }
+
+    async renderExportSections(articles) {
+        const out = [];
+        for (const it of articles || []) out.push(await this.renderExportSection(it));
+        return out;
+    }
+
+    resolveExportDirAndRemember(dir) {
+        const abs = resolveExportDir(dir, this.vaultBasePath(), this.settings);
+        if (this.plugin && this.plugin.settings) {
+            this.plugin.settings.exportDir = abs;
+            try {
+                if (typeof this.plugin.saveSettings === "function") Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+            } catch (e) { }
+        }
+        return abs;
+    }
+
+    exportScopePdf(scope) {
+        const arts = collectExportArticles(this.index, scope);
+        if (!arts.length) {
+            new obsidian_1.Notice("这个路径下没有文章，打不了 PDF");
+            return null;
+        }
+        const t = scope || {};
+        const baseName = t.kind === "note" ? (arts[0].name || "article") : (String(t.rel || "").split("/").pop() || "whitelist");
+        const fileName = sanitizeFileName(baseName) + ".pdf";
+        const modal = new ExportPathModal(this.app, {
+            title: "打包文章为 PDF",
+            confirmText: "导出 PDF",
+            summary: "共 " + arts.length + " 篇文章" + (arts.length > 1 ? "，会合成一个 PDF（每篇另起一页）" : ""),
+            defaultDir: defaultExportDir(this.settings),
+            targetPreview: "产物文件名：" + fileName,
+            onConfirm: async (dir) => {
+                const abs = this.resolveExportDirAndRemember(dir);
+                try { await this.runExportPdf(arts, abs, fileName, baseName); }
+                catch (e) { new obsidian_1.Notice("导出 PDF 失败：" + ((e && e.message) || e)); }
+            },
+        });
+        modal.open();
+        return modal;
+    }
+
+    async runExportPdf(articles, dir, fileName, docTitle) {
+        const fs = nodeRequire("fs"), path = nodeRequire("path"), os = nodeRequire("os");
+        if (!fs || !path || !os) throw new Error("当前环境缺少 Node 模块");
+        const browser = findPdfBrowser();
+        if (!browser) throw new Error("找不到 Edge / Chrome，无法生成 PDF（可设环境变量 FILES_DIY_PDF_BROWSER 指向浏览器）");
+        fs.mkdirSync(dir, { recursive: true });
+        const outPath = path.join(dir, fileName).replace(/\\/g, "/");
+        const sections = await this.renderExportSections(articles);
+        const html = buildExportHtml(docTitle, sections, { vaultBase: this.vaultBasePath() });
+        const tmpHtml = path.join(os.tmpdir(), "files-diy-pdf-" + Date.now() + ".html");
+        fs.writeFileSync(tmpHtml, html, "utf8");
+        new obsidian_1.Notice("正在生成 PDF：" + articles.length + " 篇…");
+        try {
+            await runPdfBrowser(browser, tmpHtml, outPath);
+        } finally {
+            try { fs.unlinkSync(tmpHtml); } catch (e) { }
+        }
+        let size = 0; try { size = fs.statSync(outPath).size; } catch (e) { }
+        new obsidian_1.Notice("PDF 已导出 · " + fileName + (size ? " · " + Math.max(1, Math.round(size / 1024)) + " KB" : "") + "\n" + outPath);
+        return outPath;
+    }
+
+    exportScopeZip(scope) {
+        const arts = collectExportArticles(this.index, scope);
+        if (!arts.length) {
+            new obsidian_1.Notice("这个路径下没有文章，打不了 ZIP");
+            return null;
+        }
+        const t = scope || {};
+        const baseName = t.kind === "note" ? (arts[0].name || "article") : (String(t.rel || "").split("/").pop() || "whitelist");
+        const fileName = sanitizeFileName(baseName) + ".zip";
+        const modal = new ExportPathModal(this.app, {
+            title: "打包文章为压缩包",
+            confirmText: "打包 ZIP",
+            summary: "共 " + arts.length + " 篇文章（含目录里的 md、files/ 附件和 metadata.json）",
+            defaultDir: defaultExportDir(this.settings),
+            targetPreview: "产物文件名：" + fileName,
+            onConfirm: async (dir) => {
+                const abs = this.resolveExportDirAndRemember(dir);
+                try { await this.runExportZip(scope, abs, fileName); }
+                catch (e) { new obsidian_1.Notice("打包 ZIP 失败：" + ((e && e.message) || e)); }
+            },
+        });
+        modal.open();
+        return modal;
+    }
+
+    async runExportZip(scope, dir, fileName) {
+        const fs = nodeRequire("fs"), path = nodeRequire("path");
+        if (!fs || !path) throw new Error("当前环境缺少 Node 模块");
+        const base = this.vaultBasePath();
+        if (!base) throw new Error("拿不到库根目录");
+        const t = scope || {};
+        let baseRel = "";
+        if (t.kind === "note") {
+            const item = ((this.index && this.index.items) || []).find((x) => x.rel === t.rel);
+            if (!item) throw new Error("找不到这篇笔记");
+            const carrier = this.noteCarrier(item);
+            baseRel = carrier.kind === "folder" ? carrier.path : item.path;
+        } else {
+            baseRel = String(t.rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        }
+        if (!baseRel) throw new Error("无法确定要打包的目录");
+        const baseAbs = path.join(base, baseRel);
+        if (!fs.existsSync(baseAbs)) throw new Error("磁盘上找不到：" + baseAbs);
+        fs.mkdirSync(dir, { recursive: true });
+        const entries = collectZipEntries(fs, path, baseAbs);
+        const buf = createZipBuffer(entries, new Date());
+        const outPath = path.join(dir, fileName).replace(/\\/g, "/");
+        fs.writeFileSync(outPath, buf);
+        new obsidian_1.Notice("ZIP 已导出 · " + fileName + " · " + entries.length + " 个文件 · " +
+            Math.max(1, Math.round(buf.length / 1024)) + " KB\n" + outPath);
+        return outPath;
     }
 
     /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 files/。
@@ -3828,6 +4400,66 @@ class AiSuggestModal extends obsidian_1.Modal {
     }
 
     onClose() { this.contentEl.empty(); }
+}
+
+/* 打包导出时选产物目录的弹窗：每次打开都把上次/默认目录填好，可直接改路径 */
+class ExportPathModal extends obsidian_1.Modal {
+    constructor(app, opts) {
+        super(app);
+        this.opts = opts || {};
+        this.inputEl = null;
+        this.okBtn = null;
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        const o = this.opts;
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-export-modal");
+        contentEl.empty();
+        contentEl.addClass("qf-export");
+        contentEl.createEl("h3", { text: o.title || "打包导出" });
+        if (o.summary) contentEl.createEl("p", { cls: "qf-export-summary", text: o.summary });
+        contentEl.createEl("p", {
+            cls: "qf-export-hint",
+            text: "输出目录（绝对路径；填相对路径时以库根为基准）。这次填的目录会记成下次的默认。",
+        });
+        const input = (this.inputEl = contentEl.createEl("input", {
+            type: "text", cls: "qf-export-input", attr: { spellcheck: "false" },
+        }));
+        input.value = o.defaultDir || "";
+        input.addEventListener("keydown", (e) => {
+            if (e && e.key === "Enter") {
+                if (e.preventDefault) e.preventDefault();
+                this.submit();
+            }
+        });
+        if (o.targetPreview) contentEl.createEl("p", { cls: "qf-export-target", text: o.targetPreview });
+        const bar = contentEl.createDiv({ cls: "qf-confirm-btns" });
+        const cancel = bar.createEl("button", { text: "取消" });
+        cancel.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+        });
+        const ok = (this.okBtn = bar.createEl("button", { cls: "mod-cta", text: o.confirmText || "开始导出" }));
+        ok.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.submit();
+        });
+        if (typeof input.focus === "function") input.focus();
+    }
+
+    submit() {
+        const dir = String(this.inputEl ? this.inputEl.value : "").trim();
+        const o = this.opts;
+        this.close();
+        if (typeof o.onConfirm === "function") {
+            Promise.resolve(o.onConfirm(dir)).catch((err) => new obsidian_1.Notice("导出失败：" + ((err && err.message) || err)));
+        }
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
 }
 
 class DeleteConfirmModal extends obsidian_1.Modal {
@@ -5295,9 +5927,25 @@ module.exports.dirTreeInfo = dirTreeInfo;
 module.exports.buildDirPrompt = buildDirPrompt;
 module.exports.parseSuggestedDir = parseSuggestedDir;
 module.exports.resolveDirAgainst = resolveDirAgainst;
-/* 元数据补全提示词（复制给 AI 的修复包） */
+/* 元数据补全/更新提示词（复制给 AI 的修复包） */
 module.exports.metaFixIssues = metaFixIssues;
 module.exports.buildMetaFixPrompt = buildMetaFixPrompt;
+module.exports.META_FIX_MENU_TITLES = META_FIX_MENU_TITLES;
+/* 统一右键菜单 + 打包导出（4.6.0） */
+module.exports.MENU_TITLES = MENU_TITLES;
+module.exports.MENU_ICONS = MENU_ICONS;
+module.exports.ExportPathModal = ExportPathModal;
+module.exports.sanitizeFileName = sanitizeFileName;
+module.exports.defaultExportDir = defaultExportDir;
+module.exports.resolveExportDir = resolveExportDir;
+module.exports.collectExportArticles = collectExportArticles;
+module.exports.markdownLiteToHtml = markdownLiteToHtml;
+module.exports.rewriteAssetUrls = rewriteAssetUrls;
+module.exports.buildExportHtml = buildExportHtml;
+module.exports.crc32 = crc32;
+module.exports.createZipBuffer = createZipBuffer;
+module.exports.collectZipEntries = collectZipEntries;
+module.exports.findPdfBrowser = findPdfBrowser;
 module.exports.buildImportedNote = buildImportedNote;
 module.exports.cleanDirSeg = cleanDirSeg;
 module.exports.AiSuggestModal = AiSuggestModal;
