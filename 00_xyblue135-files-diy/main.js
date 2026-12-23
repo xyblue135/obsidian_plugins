@@ -252,8 +252,8 @@ const PRESET_GROUPS = [
         items: [
             { label: "缺元", token: "@缺元", hint: "10 个 AI_ 字段缺任意一项（AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa）" },
             { label: "键名错误", token: "@未知键", hint: "files/metadata.json 里有插件不认识的键（拼错最常见，如 visibilit / AI_tile）" },
-            { label: "内容校验", token: "@格式", hint: "元数据内容正则校验：14 键里有值不合规（纯本地正则，不调用 AI）" },
-            { label: "名字格式", token: "@名字", hint: "md 文件名 / 所在目录名不合规：含空格、# % [ ] | ^ 等保留字符、以 . 开头/结尾、过长（>60 字）。只管结构，不改名" },
+            { label: "键值格式校验", token: "@格式", hint: "元数据 14 键的键值格式校验：正则 / 类型 / 枚举 / 字数不达标（纯本地校验，不调用 AI）" },
+            { label: "名字格式", token: "@名字", hint: "文章结构不合约定（库里是「分类 / 名字 / 名字.md」）：md 文件名 / 所在目录名不能含空格、# % [ ] | ^ 等保留字符，不能以 . 开头/结尾，过长（>60 字）也不算合规。只管结构兼容性，不改名" },
             { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
         ],
     },
@@ -262,7 +262,7 @@ const PRESET_GROUPS = [
         items: [
             { label: "未完成", token: "@undone", hint: "status: undone" },
             { label: "内容过期需复核", token: "@过时", hint: "AI_freshness 是「部分可用 / 不可用」—— AI 判过时效，内容可能过时，得重新确认一遍" },
-            { label: "空壳", token: "@空", hint: "正文几乎没有内容：token_count < 50（约 90 字以内，建了壳还没写）" },
+            { label: "空白文章", token: "@空", hint: "过滤原则：token_count ≤ 10（正文基本为空，新建后还没写）" },
         ],
     },
 ];
@@ -988,7 +988,11 @@ function hasFormatProblem(issues) {
  * 空格会被 AI 目录建议/链接解析拆段，`#` 会被当标题锚点（3.2.8 踩过），`%` 会撞 URL 编码，
  * `[ ] | ^` 是 Obsidian 链接/表格语法保留字符，`< > : " \ / ? *` 是 Windows 非法字符。
  * 规则从严：以上一律算 fail，过长（>60 字符）算 warn。只报告 + 可筛，不改名
- * （改名会动正文里的相对链接和博客 URL，得人确认）。 */
+ * （改名会动正文里的相对链接和博客 URL，得人确认）。
+ *
+ * 提示词里这一类叫「结构合规」：目标是保证「文章目录/文章名/文章名.md + files/」这套结构
+ * 在任何平台 / 链接解析下都兼容 —— 所以名字只能由常规字符组成，不能含保留字符、空格，
+ * 不能以点开头/结尾，也不能过长。 */
 const NAME_MAX_LEN = 60;
 const NAME_RULES = [
     { re: /[\s\u00a0\u3000]/, why: "不能有空格 / 空白" },
@@ -1241,7 +1245,7 @@ class FilesDiyIndex {
      *   @过时 @旧 @新              时效（AI_freshness 三档）
      *   @深 @深50                  技术深度 >= 50（裸 @深 默认 40，p75 是 43）
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
-     *   @空 @短                    空壳（<50 字，新建后没动过的壳）/ 短文（<800 字）
+     *   @空 @短                    空白文章（token_count ≤ 10，新建后没动过的空白）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
      *   @名字 @文件名 @badname       md 文件名 / 所在目录名不合规（空格、保留字符、过长）
      *   @未知键 @键名错误            files/metadata.json 里有插件不认的键（拼错、外来模板）
@@ -1288,7 +1292,7 @@ class FilesDiyIndex {
                  * 这个条件反过来查「多出来什么」，两者互补 */
                 if (v === "未知键" || v === "键名错误" || v === "键名" || v === "错键" ||
                     v === "unknown" || v === "badkey") { out.flags.push({ type: "unknownkey" }); continue; }
-                if (v === "空" || v === "empty" || v === "stub") { out.flags.push({ type: "size", max: 50 }); continue; }
+                if (v === "空" || v === "empty" || v === "blank" || v === "stub" || v === "空白") { out.flags.push({ type: "size", max: 10 }); continue; }
                 if (v === "短" || v === "short") { out.flags.push({ type: "size", max: 800 }); continue; }
                 /* 结构体检：文件名与所在文件夹名一致（库里约定「名字/名字.md」） */
                 if (v === "异名" || v === "名不符" || v === "nomatch" || v === "mismatch") { out.flags.push({ type: "namesplit" }); continue; }
@@ -1791,11 +1795,11 @@ function resolveDirAgainst(path, allDirs) {
  * 用户自己复制走，交给能读写库的 AI（agent）去改 files/metadata.json。
  *
  * 检测口径与面板上那 8 个条件按钮严格一致（面板报什么这里就列什么，不另搞一套）：
- *   文章结构判断：缺元(@缺元) / 键名错误(@未知键) / 内容校验(@格式) / 名字格式(@名字) / 异名(@异名)
- *   文章内容判断：未完成(@undone) / 内容过期需复核(@过时) / 空壳(@空)
+ *   文章结构判断：缺元(@缺元) / 键名错误(@未知键) / 键值格式校验(@格式) / 名字格式(@名字) / 异名(@异名)
+ *   文章内容判断：未完成(@undone) / 内容过期需复核(@过时) / 空白文章(@空)
  * 一个路径下可能几十篇有问题，所以清单紧凑（每篇几行），不带正文 —— AI 自己会去读文件。 */
 
-const META_FIX_KINDS = ["缺元", "键名错误", "内容校验", "名字格式", "异名", "未完成", "内容过期需复核", "空壳"];
+const META_FIX_KINDS = ["缺元", "键名错误", "键值格式校验", "名字格式", "异名", "未完成", "内容过期需复核", "空白文章"];
 
 /* 单篇笔记 -> 问题行（没有问题时返回空数组）。行首就是类别名，统计与清单共用。 */
 function metaFixIssues(item) {
@@ -1807,7 +1811,7 @@ function metaFixIssues(item) {
         out.push("键名错误：" + fmt.unknown.map((u) => (u.near ? u.key + "（疑似 " + u.near + "）" : u.key)).join("、"));
     }
     if (fmt.fail && fmt.fail.length) {
-        out.push("内容校验：" + fmt.fail.map((f) => f.key + "（" + f.why + "）").join("；"));
+        out.push("键值格式校验：" + fmt.fail.map((f) => f.key + "（" + f.why + "）").join("；"));
     }
     let nameParts = (it.nameIssues && (it.nameIssues.fail || []).concat(it.nameIssues.warn || [])) || [];
     /* 文章目录的目录名和笔记名通常一模一样，一条毛病会报两遍（「目录名「X」…；笔记名「X」…」）——
@@ -1825,8 +1829,8 @@ function metaFixIssues(item) {
     if (it.freshness === "partial" || it.freshness === "stale") {
         out.push("内容过期需复核（AI_freshness: " + it.freshness + "）");
     }
-    /* 与 @空 同口径：token_count > 50 才算不是空壳（缺 token_count 也当空壳） */
-    if (!(Number(it.tokens) > 50)) out.push("空壳（token_count: " + it.tokens + "）");
+    /* 与 @空 同口径：token_count ≤ 10 就是空白文章（缺 token_count 也按空白处理） */
+    if (!(Number(it.tokens) > 10)) out.push("空白文章（token_count: " + it.tokens + "）");
     return out;
 }
 
@@ -1924,7 +1928,7 @@ function buildMetaFixPrompt(index, target, opts) {
         "   - AI_summary_long: 字符串，≤300 字",
         "   - AI_take: 字符串，≤200 字；不要带「AI 锐评」前缀",
         "   - AI_qa: 数组 [{ \"q\": \"问题\", \"a\": \"回答\" }]，至少 1 组",
-        "3. 空值写 null，不要写空字符串；但**只有下面「空壳」允许留 null**。",
+        "3. 空值写 null，不要写空字符串；但**只有下面「空白文章」允许留 null**。",
         "4. 只冻结 4 个工作流键：status、visibility、updated、token_count 一律保持原值，不要改（token_count 插件会按正文自动重算）。",
         "5. **其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准**：AI_last_verified、AI_title、AI_tags、AI_freshness、" +
         "AI_technical_depth、AI_freshness_note、AI_summary_short、AI_summary_long、AI_take、AI_qa ——",
@@ -1940,12 +1944,12 @@ function buildMetaFixPrompt(index, target, opts) {
     const fixRules = [
         "- 缺元（10 个 AI_ 字段缺任意一项，清单里已列出缺哪几个）：通读全文把缺的逐项补齐，别只看文件名；AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_last_verified / AI_freshness / AI_freshness_note / AI_summary_long / AI_take / AI_qa 缺一不可（按硬规则 5，10 个字段全部写齐）。",
         "- 键名错误（清单里带「疑似」的未知键）：把错键改成对应的标准键，值带过去；标准键已有合规值就保留合规值，两边都有信息就合并。看不出对应哪个标准键的：不要删，原样留着并在回报里说明。",
-        "- 内容校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
-        "- 名字格式：文件名 / 目录名含空格、保留字符或过长 —— 只给建议，**不要自动改名、不要移动文件**。",
+        "- 键值格式校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
+        "- 名字格式（结构不合约定「分类 / 名字 / 名字.md」）：md 文件名 / 所在目录名不合规 —— 目标是保证这套结构的兼容性（链接解析、跨平台、URL 编码都稳）：不能含空格、`# % [ ] | ^` 等保留字符，不能以 `.` 开头/结尾，也不能超过 60 字。**只给改名建议，不要自动改名、不要移动文件**。",
         "- 异名：文件名 ≠ 所在文件夹名 —— 只报告，**不要自动移动**。",
         "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，但其余 10 个 AI_ 字段照常按硬规则 5 " + modeLabel + "。",
         "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note；10 个 AI_ 字段全部按最新正文再核一遍（含 AI_last_verified 写今天）。",
-        "- 空壳（token_count < 50，正文几乎为空）：**不要凭空编正文或摘要**；可以按文件名 / 目录名给出 AI_title（以及确实能确定的信息），AI_summary_short / AI_summary_long / AI_take / AI_qa 保持 null，并在回报里注明「空壳，等作者补正文」。",
+        "- 空白文章（token_count ≤ 10，正文基本为空）：**不要凭空编正文或摘要**；可以按文件名 / 目录名给出 AI_title（以及确实能确定的信息），AI_summary_short / AI_summary_long / AI_take / AI_qa 保持 null，并在回报里注明「空白文章，等作者补正文」。",
     ];
 
     const updateFocus = [
@@ -1954,7 +1958,7 @@ function buildMetaFixPrompt(index, target, opts) {
         "- 重点刷新时效：按正文内容是否还准确、依赖的信息是否可能过期，重新判 AI_freshness（fresh / partial / stale），并重写 AI_freshness_note 说明理由。",
         "- AI_last_verified 一律写成今天（ISO 8601 带 +08:00）。",
         "- AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_summary_long / AI_take / AI_qa 过时或不准的要改写；仍然准确的可保留，但不得放着旧摘要不管。",
-        "- 不编造正文里没有的事实；空壳仍按上面「空壳」规则处理。",
+        "- 不编造正文里没有的事实；空白文章仍按上面「空白文章」规则处理。",
         "",
     ];
 
@@ -2431,6 +2435,7 @@ class FinderPanel {
         this.active = 0;
         this.rows = [];
         this.chips = [];
+        this.filterUnlocked = false;      // 筛选行：默认锁定（灰 + 锁子）；面板内临时状态，不落盘
         this.tailRows = [];               // 目录组的收口行（不在 rows 里，键盘选不到）
         this.expanded = null;
         this.filter = null;              // 当前筛选（null = 没筛，整棵树）
@@ -2457,8 +2462,8 @@ class FinderPanel {
             cls: "qf-input",
             attr: {
                 placeholder: this.compact
-                    ? "筛选目录树：拼音 / @undone / /分类"
-                    : "筛选目录树：标题 / 拼音首字母(fxdl) / @undone / @unopen / @过时 / @空 / @异名 / @名字 / @未知键 / @最近 / /分类 / #标签（多个条件用空格隔开即 AND）",
+                    ? "搜索文章标题（平铺，不带目录层级）"
+                    : "搜索文章标题 / 拼音首字母（平铺显示，不带所在目录层级）",
                 spellcheck: "false",
                 autocomplete: "off",
             },
@@ -2466,18 +2471,44 @@ class FinderPanel {
         this.input.addEventListener("input", () => this.onInput());
         this.input.addEventListener("keydown", (e) => this.onKey(e));
 
-        const tools = (this.toolsEl = head.createDiv({ cls: "qf-tools" }));
-        /* 新建笔记不再放顶部按钮：入口统一到目录行/笔记行的右键菜单，
-         * 这样「建在哪个目录下」由你点的那个节点决定，不用先猜当前选中。 */
+        /* 预留的 UI 按钮：后期接 RAG / AI 的入口。目前只占位（无效状态），点了什么也不做，
+         * 别把这里的 disabled 去掉当成 bug。 */
+        this.aiBtn = head.createEl("button", {
+            cls: "qf-ai-btn is-placeholder",
+            text: "AI",
+            attr: { "aria-label": "预留：后期接入 RAG / AI 搜索", title: "预留接口 · 后期接入 RAG / AI（暂不可用）" },
+        });
+        this.aiBtn.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); });
+
+        /* 树工具按钮（全部展开 / 全部折叠）：挪到筛选行里、锁子旁边，
+         * 搜索框那一行只留搜索与预留的 AI 按钮，干净一些。 */
+        const tools = (this.toolsEl = root.createDiv({ cls: "qf-tools" }));
         this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
         this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
 
-        /* 常用命令条：把最高频的几个 @ 条件做成按钮，省得记语法 */
+        /* 第二行：筛选条件（一键只看一项 + 最近打开/最近完成）。
+         * 这一行平时是「上锁 + 灰掉」的：单点筛选很容易误触、又把树剪得只剩几条，
+         * 所以得先点锁子解锁。解锁状态只是面板内的临时状态，不写进 settings。 */
+        const filterRow = root.createDiv({ cls: "qf-filterrow" });
+        this.filterRowEl = filterRow;
+        this.lockBtn = filterRow.createEl("button", {
+            cls: "qf-lock-btn",
+            attr: { "aria-label": "筛选区已锁定，点击解锁", title: "筛选区已锁定：平时不碰它，点这里解锁筛选条件" },
+        });
+        try { obsidian_1.setIcon(this.lockBtn, "lock"); } catch (e) { this.lockBtn.setText("锁"); }
+        this.lockBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.filterUnlocked = !this.filterUnlocked;
+            this.applyFilterLock();
+        });
+        this.filterUnlocked = false;
+
         /* 常用命令：按「结构 / 内容」分两组，每组一行小标题（真正的分组在 renderPresets 里建） */
-        this.presetsEl = root.createDiv({ cls: "qf-presets" });
-        /* 第三组只有「最近打开」。它不是体检条件，而是「我这几天在翻什么」。 */
-        this.recentEl = root.createDiv({ cls: "qf-presets qf-presets-recent" });
+        this.presetsEl = filterRow.createDiv({ cls: "qf-presets" });
+        /* 第三组只有「最近打开 / 最近完成」。它不是体检条件，而是「我这几天在翻什么」。 */
+        this.recentEl = filterRow.createDiv({ cls: "qf-presets qf-presets-recent" });
         this.renderPresets();
+        this.applyFilterLock();
 
         /* 新建笔记条：平时收起，点 + 才展开（面板窄，不能常驻一个空输入框） */
         this.newbarEl = root.createDiv({ cls: "qf-newbar is-hidden" });
@@ -2524,6 +2555,45 @@ class FinderPanel {
         try { obsidian_1.setIcon(btn, icon); } catch (e) { btn.setText("·"); }
         btn.addEventListener("click", (e) => { e.preventDefault(); handler(); });
         return btn;
+    }
+
+    /* 筛选行锁定态：锁子锁着时整行压灰 + pointer-events 交给 CSS，按钮再补一次 disabled 兜底
+     *（键盘 Tab 也点不动）。解锁后锁子换成打开样式、整行恢复可点。 */
+    applyFilterLock() {
+        const locked = !this.filterUnlocked;
+        if (this.filterRowEl) {
+            this.filterRowEl.toggleClass("is-locked", locked);
+            this.filterRowEl.toggleClass("is-unlocked", !locked);
+        }
+        if (this.lockBtn) {
+            this.lockBtn.toggleClass("is-locked", locked);
+            this.lockBtn.toggleClass("is-unlocked", !locked);
+            const label = locked ? "筛选区已锁定，点击解锁" : "筛选区已解锁，点击上锁";
+            try { this.lockBtn.setAttribute("aria-label", label); } catch (e) { }
+            this.lockBtn.title = locked
+                ? "筛选区已锁定：平时不碰它，点这里解锁筛选条件"
+                : "筛选区已解锁：点这里上锁（收起条件行）";
+            try { obsidian_1.setIcon(this.lockBtn, locked ? "lock" : "unlock"); } catch (e) { }
+        }
+        /* 锁定态用 CSS 的 pointer-events: none 挡鼠标；键盘 Tab 再用 tabindex=-1 挡一下
+         *（不发 disabled 属性：免得太真机里 disabled+hover 样式互相打架） */
+        for (const c of this.chips || []) {
+            if (!c.el) continue;
+            try { c.el.setAttr ? c.el.setAttr("tabindex", locked ? "-1" : "0") : c.el.setAttribute("tabindex", locked ? "-1" : "0"); } catch (e) { }
+        }
+    }
+
+    /* 点筛选按钮 / 最近记录时的门禁：没解锁就只抖一下锁子，不真的改条件。
+     * 解锁后照旧走 applyPreset。 */
+    guardFilterClick(token) {
+        if (this.filterUnlocked) return this.applyPreset(token);
+        if (this.lockBtn) {
+            this.lockBtn.addClass("is-shake");
+            if (typeof window !== "undefined" && window.setTimeout) {
+                window.setTimeout(() => { if (this.lockBtn) this.lockBtn.removeClass("is-shake"); }, 300);
+            }
+        }
+        return null;
     }
 
     /* ---------- 新建笔记 ---------- */
@@ -2759,6 +2829,7 @@ class FinderPanel {
             );
         }
         this.syncPresets();
+        this.applyFilterLock();
     }
 
     /* 「最近打开 12」；还没点过任何一篇时不带数字 */
@@ -2783,7 +2854,7 @@ class FinderPanel {
         btn.title = token + "\n" + hint + "\n（再点一次取消）";
         btn.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
-            this.applyPreset(token);
+            this.guardFilterClick(token);
         });
         this.chips.push({ el: btn, token });
         return btn;
@@ -2959,8 +3030,9 @@ class FinderPanel {
         }
 
         this.active = 0;
-        /* 最近打开 / 最近完成：按时间顺序平铺（第一行就是最新），不显示目录层级 */
-        if (this.filter && this.filter.flat) this.renderFlat(this.filter);
+        /* 平铺切换：最近打开 / 最近完成 / 普通搜索（标题、拼音）都只出 md 文章行，
+         * 没有目录行、没有缩进、不显示所在层级；@ 条件筛选仍走「树上剪枝」。 */
+        if (this.filter && (this.filter.flat || this.filter.flatSearch)) this.renderFlat(this.filter);
         else this.renderChildren(tree);
         if (!this.rows.length) {
             this.body.createDiv({
@@ -3108,6 +3180,10 @@ class FinderPanel {
             q, total: items.length, matched, counts, open, stats, blankDirs, blanks,
             /* 「最近打开 / 最近完成」是时间序清单：平铺，不上树、不显示所在的目录层级 */
             flat: parsed.flags.some((f) => f.type === "recentopen" || f.type === "recentdone"),
+            /* 第一行的普通搜索（标题 / 拼音，没有 @ 条件）：也平铺，只显示 md 文章本身，
+             * 不显示文章所在层级 —— 这是用户要的「搜索」体验，跟「筛选后在树上剪枝」分开。 */
+            flatSearch: parsed.text.length > 0 && !parsed.flags.length && !parsed.states.length &&
+                !parsed.vis.length && !parsed.dirs.length && !parsed.tags.length,
             list: items,
             sorter: SORTERS[parsed.sort] || null,
         };
@@ -3153,9 +3229,11 @@ class FinderPanel {
         const f = this.filter;
         const txt = bar.createSpan({
             cls: "qf-hit-text",
-            text: "筛选中 · 命中 " + (f.total + (f.blanks || 0)) + " / " + this.totalCount() + " 项",
+            text: (f.flatSearch ? "搜索中 · 命中 " : "筛选中 · 命中 ") + (f.total + (f.blanks || 0)) + " / " + this.totalCount() + " 项",
         });
-        txt.title = "笔记 + 空目录。默认只列有货的目录，点目录行展开查看里面的笔记；顶部的展开按钮可一次全摊开";
+        txt.title = f.flatSearch
+            ? "搜索结果平铺显示：只列 md 文章本身，不显示所在目录层级"
+            : "笔记 + 空目录。默认只列有货的目录，点目录行展开查看里面的笔记；顶部的展开按钮可一次全摊开";
         const clear = bar.createEl("button", { cls: "qf-hit-clear", text: "清空" });
         clear.title = "清空条件，回到完整目录树（Esc）";
         clear.addEventListener("click", (e) => {
@@ -3613,7 +3691,7 @@ class FinderPanel {
             if (hasText) {
                 e.preventDefault();
                 this.input.value = "";
-                this.renderTree();
+                this.onInput();
             } else if (this.onEscape) {
                 e.preventDefault();
                 this.onEscape();

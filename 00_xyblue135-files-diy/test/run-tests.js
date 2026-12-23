@@ -405,8 +405,8 @@ function textOf(el) {
         panel.expandAll(false);
     }
 
-    /* ---- 9b. 筛选 = 在树上剪枝（不是切到扁平列表） ---- */
-    console.log("\n=== 9b. 筛选保留目录结构 ===");
+    /* ---- 9b. 普通搜索 = 平铺只列 md；@ 条件筛选 = 在树上剪枝 ---- */
+    console.log("\n=== 9b. 搜索平铺 / 筛选保留目录结构 ===");
     const ancestryOk = (rows) => {
         const nodes = new Set(rows.map((r) => r.node));
         return rows.filter((r) => r.kind === "note").every((r) => {
@@ -419,7 +419,27 @@ function textOf(el) {
         });
     };
     {
+        /* 第一行的普通搜索（标题 / 拼音，无 @ 条件）：平铺，只出 md 文章行，
+         * 不显示所在目录层级 —— 目录行 0 个、缩进 0。 */
         panel.input.value = "fxdl";
+        panel.render();
+        ok("普通搜索平铺显示：只有笔记行、没有目录行（不带所在层级）",
+            !!panel.filter && panel.filter.flatSearch === true && panel.rows.length > 0 &&
+            panel.rows.every((r) => r.kind === "note"),
+            panel.rows.length + " 行全是笔记");
+        ok("搜索结果的篇数 = 索引命中数，且顺序 = 相关度倒序",
+            panel.rows.length === index.search("fxdl").length &&
+            panel.rows[0] && panel.rows[0].node.item.path === index.search("fxdl")[0].item.path,
+            panel.rows.length + " 篇");
+        ok("搜索平铺时笔记行没有竖线栏缩进（depth=0）",
+            panel.rows.every((r) => !r.el.children.some((c) => c.hasClass && c.hasClass("qf-rails") &&
+                parseFloat(c.style.width) > 0)), "0px");
+
+        /* @ 条件筛选（结构 / 内容判断、@最近 等）：仍是在树上剪枝，保留目录层级。
+         * 用 @过时 / @格式 这类「一定有货、又不依赖库元数据是否齐全」的条件当样本，
+         * 免得库数据漂移（刚好没有缺元文章）把这段结构断言带崩。 */
+        const probeQ = index.search("@过时").length ? "@过时" : "@格式";
+        panel.input.value = probeQ;
         panel.render();
         ok("筛选默认不展开层级（只给顶层目录，展开哪支自己点）",
             !!panel.filter && panel.filter.open.size === 0 && panel.rows.length > 0 &&
@@ -439,7 +459,7 @@ function textOf(el) {
             folderRowsF.every((r) => (panel.filter.counts.get(r.node.relPath) || 0) > 0 && r.node.total > 0),
             folderRowsF.length + " 个目录");
 
-        const hitPaths = new Set(index.search("fxdl").map((r) => r.item.path));
+        const hitPaths = new Set(index.search(probeQ).map((r) => r.item.path));
         ok("树上没有留下未命中的笔记",
             noteRowsF.every((r) => hitPaths.has(r.node.item.path)),
             noteRowsF.length + " 篇全命中");
@@ -458,7 +478,7 @@ function textOf(el) {
         panel.render();
         ok("清空条件回到完整目录树", panel.mode === "tree" && !panel.filter && panel.rows.length >= tree.children.length,
             panel.rows.length + " 行 / 顶层 " + tree.children.length);
-        console.log("    fxdl 命中 " + noteRowsF.length + " 篇 / 保留目录 " + folderRowsF.length + " 个");
+        console.log("    搜索 fxdl 平铺 " + index.search("fxdl").length + " 篇 / 筛选 " + probeQ + " 命中 " + noteRowsF.length + " 篇 / 保留目录 " + folderRowsF.length + " 个");
     }
     console.log("    首屏 " + firstRows + " 行 / 全展开 " + (folders + notes) + " 行");
 
@@ -534,7 +554,7 @@ function textOf(el) {
         panel.input.value = "";
         panel.render();
 
-        // 大结果集：同样默认全折叠，只列有货的顶层目录
+        /* @ 条件筛选（非普通搜索）仍默认全折叠，只列有货的顶层目录 */
         panel.input.value = "@可用";
         panel.render();
         const openPaths = Array.from((panel.filter && panel.filter.open) || []);
@@ -547,6 +567,14 @@ function textOf(el) {
             panel.rows.every((r) => r.kind === "folder" &&
                 r.el.children.some((c) => c.hasClass("qf-wcount") && c.hasClass("is-hit"))),
             panel.rows.length + " 行");
+        /* 普通搜索（标题 / 拼音）改成平铺：命中多少行就列多少个笔记行，不折叠、不上树 */
+        panel.input.value = "fxdl";
+        panel.render();
+        ok("普通搜索平铺：命中多少就列多少笔记行（不折叠成目录）",
+            !!panel.filter && panel.filter.total > 0 &&
+            panel.rows.length === panel.filter.total &&
+            panel.rows.every((r) => r.kind === "note"),
+            panel.filter.total + " 篇 / " + panel.rows.length + " 行");
         panel.input.value = "";
         panel.render();
     }
@@ -588,6 +616,9 @@ function textOf(el) {
             if (deeper) {
                 ok("第三层目录再多一格（28px）", railsOf(deeper) === 28, railsOf(deeper) + "px");
             }
+            /* 树上「同层目录 + 同层笔记」混排的那一列，靠展开到最深处来拿样本
+             * （全展开后绝大多数叶子同层都会同时有目录和笔记）。 */
+            panel.expandAll(true);
             /* 同一层里目录和笔记必须从同一列起笔，否则笔记看着像掉了一级 */
             const byDepth = new Map();
             for (const r of panel.rows) {
@@ -628,9 +659,16 @@ function textOf(el) {
             for (const r of panel.rows) {
                 (r.kind === "folder" ? folderStarts : noteStarts).add(r.node.depth + ":" + nameStart(r));
             }
+            /* 「同列」的参照是**目录**：目录在哪一列，笔记就必须在哪一列。
+             * 某层只有笔记、没有同层目录时（整层目录都被压平）没有参照，跳过就好；
+             * 4 层偶尔会只剩笔记、没有同层目录，所以只看「有同层目录的那几层」。 */
+            const folderDepths = new Set([...folderStarts].map((s) => s.split(":")[0]));
+            const badNotes = [...noteStarts].filter((s) => folderDepths.has(s.split(":")[0]) && !folderStarts.has(s));
             ok("同层目录名与笔记名从同一列开始",
-                noteStarts.size > 0 && [...noteStarts].every((s) => folderStarts.has(s)),
-                "目录 " + [...folderStarts].join(" ") + " / 笔记 " + [...noteStarts].join(" "));
+                badNotes.length === 0 &&
+                [...noteStarts].some((s) => folderDepths.has(s.split(":")[0])),
+                "目录 " + [...folderStarts].join(" ") + " / 笔记 " + [...noteStarts].join(" ") +
+                " | bad=" + badNotes.join(","));
             const notePad = mixed && mixed.find((r) => r.kind === "note").el.children.find((c) => c.hasClass("qf-note-pad"));
             ok("笔记行用空档把名字推到目录名字那一列", !!notePad && notePad.style.width === "1px",
                 notePad ? notePad.style.width + "（6px 间距已占 6，只补 1）" : "缺 qf-note-pad");
@@ -864,11 +902,11 @@ function textOf(el) {
             GROUPS.length === 2 &&
             GROUPS[0].label === "文章结构判断" && GROUPS[1].label === "文章内容判断",
             GROUPS.map((g) => g.label).join(" | "));
-        ok("结构组 = 缺元 / 键名错误 / 内容校验 / 名字格式 / 异名",
-            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,内容校验,名字格式,异名",
+        ok("结构组 = 缺元 / 键名错误 / 键值格式校验 / 名字格式 / 异名",
+            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,键值格式校验,名字格式,异名",
             GROUPS[0].items.map((p) => p.label).join(" "));
-        ok("内容组 = 未完成 / 内容过期需复核 / 空壳",
-            GROUPS[1].items.map((p) => p.label).join(",") === "未完成,内容过期需复核,空壳",
+        ok("内容组 = 未完成 / 内容过期需复核 / 空白文章",
+            GROUPS[1].items.map((p) => p.label).join(",") === "未完成,内容过期需复核,空白文章",
             GROUPS[1].items.map((p) => p.label).join(" "));
         ok("每个常用命令都有 label/token/hint", PRESETS.every((p) => p.label && p.token && p.hint),
             PRESETS.length + " 个");
@@ -892,6 +930,22 @@ function textOf(el) {
         })(panel.presetsEl);
         ok("两组都渲染了小标题（不是只在配置里存在）",
             heads.join(",") === "文章结构判断,文章内容判断", heads.join(" | "));
+
+        /* 第二行筛选区默认是「锁住 + 灰」的：没解锁前点按钮不改条件（只抖锁）；
+         * 解锁后照常单点筛选。这里先把锁解开，后面 11 的筛选断言照旧。 */
+        ok("筛选区默认锁定（is-locked，锁子 lock 图标）",
+            panel.filterRowEl.hasClass("is-locked") &&
+            panel.lockBtn.hasClass("is-locked") && !panel.lockBtn.hasClass("is-unlocked") &&
+            !panel.filterUnlocked,
+            "locked=" + panel.filterRowEl.hasClass("is-locked") + " unlocked=" + panel.filterUnlocked);
+        panel.input.value = "";
+        panel.chips.find((c) => c.token === "@undone").el.dispatch("click");
+        ok("锁定时点筛选按钮不生效（条件不变）", panel.input.value === "", JSON.stringify(panel.input.value));
+        panel.lockBtn.dispatch("click");
+        ok("点锁子解锁：行恢复可点、锁子切成 unlock",
+            !panel.filterRowEl.hasClass("is-locked") && panel.filterRowEl.hasClass("is-unlocked") &&
+            panel.lockBtn.hasClass("is-unlocked") && panel.filterUnlocked,
+            "unlocked=" + panel.filterUnlocked);
 
         // 点「未完成」= 筛未完成
         const chipOf = (t) => panel.chips.find((c) => c.token === t);
@@ -2142,17 +2196,17 @@ function textOf(el) {
         }
     }
 
-    /* ---- 16. 空壳阈值 50 ---- */
-    console.log("\n=== 16. 空壳阈值 ===");
+    /* ---- 16. 空白文章阈值 10 ---- */
+    console.log("\n=== 16. 空白文章阈值 ===");
     {
         const mk = (tokens) => ({ tokens, status: "undone", visibility: "open", dirName: "x", name: "x" });
         const flags = index.parseQuery("@空").flags;
-        ok("@空 的阈值是 50（不是 100）",
-            flags.length === 1 && flags[0].type === "size" && flags[0].max === 50,
+        ok("@空 的阈值是 10（空白文章 = token_count ≤ 10）",
+            flags.length === 1 && flags[0].type === "size" && flags[0].max === 10,
             JSON.stringify(flags));
-        ok("49 token 的算空壳", index.matchFlags(mk(49), flags) === true);
-        ok("50 token 的也算（「50 字以内」含 50）", index.matchFlags(mk(50), flags) === true);
-        ok("51 token 的不算", index.matchFlags(mk(51), flags) === false);
+        ok("10 token 算空白文章（含 10）", index.matchFlags(mk(10), flags) === true);
+        ok("0 token（新建的空笔记）算空白文章", index.matchFlags(mk(0), flags) === true);
+        ok("11 token 的不算", index.matchFlags(mk(11), flags) === false);
         const n = index.search("@空").length;
         ok("真库里 @空 不会把「写了几十字」的也算进来", n >= 0, n + " 篇");
     }
@@ -2724,7 +2778,7 @@ function textOf(el) {
                         fail: [{ key: "AI_tags", why: "最多 7 个，现在 8 个" }],
                         missing: [], empty: [], warn: [],
                     },
-                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "stale", tokens: 12,
+                    nameIssues: { fail: [], warn: [] }, status: "done", freshness: "stale", tokens: 6,
                 },
                 {   /* 异名 + 名字格式 + 未完成 */
                     rel: "01运维/子类/文件夹名/另一个名字.md", name: "另一个名字", dirName: "文件夹名",
@@ -2747,10 +2801,10 @@ function textOf(el) {
         const res = B(fakeIndex, { kind: "folder", rel: "01运维" }, { vaultRoot: "D:/demo/vault" });
         ok("目录范围：只收这个目录（含子目录）的 4 篇，不含别处",
             res.total === 4 && res.issueNotes === 3, res.total + " 篇 / " + res.issueNotes + " 篇有问题");
-        ok("统计按 8 类分开数（缺元 1 / 键名 1 / 内容校验 1 / 名字格式 1 / 异名 1 / 未完成 1 / 过期 2 / 空壳 1）",
-            res.counts["缺元"] === 1 && res.counts["键名错误"] === 1 && res.counts["内容校验"] === 1 &&
+        ok("统计按 8 类分开数（缺元 1 / 键名 1 / 键值格式校验 1 / 名字格式 1 / 异名 1 / 未完成 1 / 过期 2 / 空白文章 1）",
+            res.counts["缺元"] === 1 && res.counts["键名错误"] === 1 && res.counts["键值格式校验"] === 1 &&
             res.counts["名字格式"] === 1 && res.counts["异名"] === 1 && res.counts["未完成"] === 1 &&
-            res.counts["内容过期需复核"] === 2 && res.counts["空壳"] === 1,
+            res.counts["内容过期需复核"] === 2 && res.counts["空白文章"] === 1,
             JSON.stringify(res.counts));
         const t = res.text;
         ok("提示词带库根 / 范围 / 篇数统计", t.indexOf("库根：D:/demo/vault") >= 0 && t.indexOf("文件夹：01运维/（含子目录）") >= 0 &&
@@ -2759,10 +2813,17 @@ function textOf(el) {
             t.indexOf("14 键") >= 0 && t.indexOf("不要给 .md 加 frontmatter") >= 0 &&
             t.indexOf("AI_title: 字符串数组") >= 0 && t.indexOf("AI_freshness:") >= 0 && t.indexOf("AI_qa: 数组") >= 0);
         ok("提示词带「按问题怎么修」（8 类都有）",
-            ["- 缺元（10 个 AI_ 字段缺任意一项", "- 键名错误（清单里带「疑似」的未知键）", "- 内容校验：", "- 名字格式：",
-                "- 异名：文件名 ≠ 所在文件夹名", "- 未完成（status: undone）：",
-                "- 内容过期需复核（AI_freshness 是 partial / stale）", "- 空壳（token_count < 50"]
+            ["- 缺元（10 个 AI_ 字段缺任意一项", "- 键名错误（清单里带「疑似」的未知键）", "- 键值格式校验：",
+                "- 名字格式（结构不合约定", "- 异名：文件名 ≠ 所在文件夹名", "- 未完成（status: undone）：",
+                "- 内容过期需复核（AI_freshness 是 partial / stale）", "- 空白文章（token_count ≤ 10"]
                 .every((k) => t.indexOf(k) >= 0), "");
+        ok("名字格式的修法强调「达成约定结构」的兼容性（保留字符 / 点 / 60 字）",
+            t.indexOf("分类 / 名字 / 名字.md") >= 0 && t.indexOf("兼容性") >= 0 &&
+            t.indexOf("不能含空格、`# % [ ] | ^` 等保留字符") >= 0 &&
+            t.indexOf("不能以 `.` 开头/结尾") >= 0 && t.indexOf("不能超过 60 字") >= 0 &&
+            t.indexOf("不要自动改名、不要移动文件") >= 0, "");
+        ok("旧叫法已清掉（不再出现「内容校验」「空壳」）",
+            t.indexOf("内容校验") < 0 && t.indexOf("空壳") < 0, "");
         /* 4.5.1：只冻结 4 个工作流键，10 个 AI_ 字段必须全部写齐（不能只补缺的 4 个核心键） */
         ok("硬规则：冻结的只有 status / visibility / updated / token_count",
             t.indexOf("只冻结 4 个工作流键：status、visibility、updated、token_count") >= 0,
@@ -2789,12 +2850,12 @@ function textOf(el) {
         ok("每类问题按面板口径写出来",
             t.indexOf("- 缺元：AI_title、AI_tags") >= 0 &&
             t.indexOf("- 键名错误：AI_tile（疑似 AI_title）") >= 0 &&
-            t.indexOf("- 内容校验：AI_tags（最多 7 个，现在 8 个）") >= 0 &&
+            t.indexOf("- 键值格式校验：AI_tags（最多 7 个，现在 8 个）") >= 0 &&
             t.indexOf("- 名字格式：笔记名「另一个名字」含空格") >= 0 &&
             t.indexOf("- 异名：文件名「另一个名字」 ≠ 文件夹名「文件夹名」") >= 0 &&
             t.indexOf("- 未完成（status: undone）") >= 0 &&
             t.indexOf("- 内容过期需复核（AI_freshness: stale）") >= 0 &&
-            t.indexOf("- 空壳（token_count: 12）") >= 0, "");
+            t.indexOf("- 空白文章（token_count: 6）") >= 0, "");
 
         const ded = F({
             name: "X", dirName: "X", missing: [], format: cleanFmt(),

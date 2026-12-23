@@ -89,6 +89,101 @@
     height: 15px;
 }
 
+/* ---------- 预留 AI / RAG 按钮（第一行搜索框右侧，暂不可用） ---------- */
+
+.qf-panel .qf-ai-btn {
+    flex: 0 0 auto;
+    height: 28px;
+    min-width: 34px;
+    padding: 0 6px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-faint);
+    font-size: 10px;
+    line-height: 26px;
+    letter-spacing: 0.04em;
+    box-shadow: none;
+    cursor: default;
+    opacity: 0.55;
+}
+
+.qf-panel .qf-ai-btn.is-placeholder:hover {
+    background: transparent;
+    color: var(--text-faint);
+}
+
+/* ---------- 第二行：筛选条件（默认上锁 + 灰色） ---------- */
+
+.qf-panel .qf-filterrow {
+    display: flex;
+    align-items: flex-start;
+    gap: 0;
+    flex: 0 0 auto;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* 锁子按钮：常驻在筛选行左侧。锁着 = 灰、可点（点了解锁）；解锁 = 正常色 */
+.qf-panel .qf-lock-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-faint);
+    cursor: pointer;
+    box-shadow: none;
+    opacity: 0.7;
+}
+
+.qf-panel .qf-lock-btn:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-muted);
+}
+
+.qf-panel .qf-lock-btn .svg-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.qf-panel .qf-lock-btn.is-unlocked {
+    color: var(--interactive-accent);
+    opacity: 1;
+}
+
+/* 锁定时点筛选按钮 -> 锁子抖一下，告诉用户「先解锁」 */
+.qf-panel .qf-lock-btn.is-shake {
+    animation: qf-lock-shake 0.28s ease-in-out 1;
+}
+
+@keyframes qf-lock-shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-2px); }
+    75% { transform: translateX(2px); }
+}
+
+/* 锁定：整行压暗、不接收点击；解锁：恢复 */
+.qf-panel .qf-filterrow.is-locked .qf-presets {
+    opacity: 0.45;
+    pointer-events: none;
+    user-select: none;
+    filter: grayscale(1);
+}
+
+.qf-panel .qf-filterrow.is-locked .qf-chip {
+    cursor: not-allowed;
+}
+
+.qf-panel .qf-filterrow.is-unlocked .qf-presets {
+    opacity: 1;
+    pointer-events: auto;
+}
+
 /* ---------- 常用命令条（搜索框下一排小按钮） ---------- */
 
 .qf-panel .qf-presets {
@@ -97,8 +192,21 @@
     align-items: stretch;
     gap: 9px;
     padding: 3px 8px 8px;
-    flex: 0 0 auto;
+    flex: 1 1 auto;
+    min-width: 0;
     border-bottom: none;
+}
+
+/* 筛选行（第二行）里：锁子左边常驻，右边装条件下拉；工具按钮压在末尾 */
+.qf-panel .qf-filterrow > .qf-presets,
+.qf-panel .qf-filterrow > .qf-presets-recent {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.qf-panel .qf-filterrow > .qf-tools {
+    flex: 0 0 auto;
+    padding-top: 3px;
 }
 
 /* 一组 = 一行小标题 + 一排按钮。组和组之间靠 gap 拉开，再画一条极淡的线，
@@ -704,6 +812,10 @@
 
 .qf-modal .qf-head {
     padding: 12px 14px 10px;
+}
+
+.qf-modal .qf-filterrow {
+    padding-left: 6px;
 }
 
 .qf-modal .qf-presets {
