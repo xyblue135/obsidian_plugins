@@ -1827,15 +1827,24 @@ function metaFixIssues(item) {
     return out;
 }
 
-/* 拼完整提示词。target：{ kind: "folder", rel } 或 { kind: "note", rel: item.rel }。
+const META_FIX_FILTER_TITLE = "复制筛选结果 · 元数据补全提示词";
+
+/* 拼完整提示词。target：
+ *   { kind: "folder", rel }        这个目录（含子目录）
+ *   { kind: "note", rel }          单篇
+ *   { kind: "filter", rels: [] }   当前筛选命中的全部笔记（只从空白处右键进；opts.scopeLabel 写筛选条件原文）
  * rel 是相对库根的完整路径（含白名单前缀），跟索引里的 item.rel 一致。 */
 function buildMetaFixPrompt(index, target, opts) {
     const o = opts || {};
     const t = target || {};
-    const kind = t.kind === "note" ? "note" : "folder";
+    const kind = t.kind === "note" ? "note" : (t.kind === "filter" || t.kind === "list") ? "filter" : "folder";
     const rel = String(t.rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const wanted = kind === "filter"
+        ? new Set((Array.isArray(t.rels) ? t.rels : []).map((x) => String(x || "").replace(/\\/g, "/")))
+        : null;
     const items = ((index && index.items) || []).filter((it) => {
         if (kind === "note") return it.rel === rel;
+        if (kind === "filter") return wanted.has(it.rel);
         if (!rel) return true;
         return it.rel === rel || it.rel.indexOf(rel + "/") === 0;
     });
@@ -1852,9 +1861,12 @@ function buildMetaFixPrompt(index, target, opts) {
             }
         }
     }
+    const scopeLabel = String(o.scopeLabel || "").replace(/\s+/g, " ").trim().slice(0, 160);
     const scopeLine = kind === "note"
         ? "单篇：" + rel
-        : (rel ? "文件夹：" + rel + "/（含子目录）" : "整个白名单");
+        : kind === "filter"
+            ? "当前筛选结果" + (scopeLabel ? "「" + scopeLabel + "」" : "") + "命中的全部笔记（" + wanted.size + " 篇）"
+            : (rel ? "文件夹：" + rel + "/（含子目录）" : "整个白名单");
     const root = String(o.vaultRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
     const statParts = META_FIX_KINDS.filter((k) => counts[k]).map((k) => k + " " + counts[k]);
     const listLines = [];
@@ -1918,7 +1930,7 @@ function buildMetaFixPrompt(index, target, opts) {
         rows.length ? listLines.join("\n") : "（无：该范围内所有文章都通过了这 8 类体检）",
     ];
     const text = parts.join("\n");
-    return { text, chars: text.length, total: items.length, issueNotes: rows.length, counts, rows, scope: rel, kind };
+    return { text, chars: text.length, total: items.length, issueNotes: rows.length, counts, rows, scope: rel || scopeLabel, kind };
 }
 
 /* ---------------- 面板主体（左侧栏视图 / 弹窗 共用） ----------------
@@ -2834,6 +2846,9 @@ class FinderPanel {
         menu.addSeparator();
         menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
             .onClick(() => this.copyMetaFixPrompt({ kind: "folder", rel })));
+        /* 「整个筛选结果」那项只属于空白处；点在某一行上时置灰 ——
+         * 行上的右键已经给了这个目录自己的范围，不该顺手把筛选里别处的文章也带进去。 */
+        menu.addItem((i) => i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks").setDisabled(true));
         menu.showAtMouseEvent(e);
     }
 
@@ -2853,8 +2868,45 @@ class FinderPanel {
         menu.addItem((i) => i.setTitle("复制文章（含元数据）").setIcon("copy").setDisabled(true));
         menu.addItem((i) => i.setTitle("复制文章（不含元数据）").setIcon("copy").setDisabled(true));
         menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list").setDisabled(true));
+        /* 空白处唯一能让「复制元数据补全提示词」生效的地方：一次性拿走当前筛选命中的
+         * 全部文章（比如点了「缺元」按钮之后）。没有在筛选（筛选结果为空）时置灰。 */
+        const fRels = this.filteredRels();
+        menu.addItem((i) => {
+            i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks");
+            if (fRels.length) i.onClick(() => this.copyFilteredMetaFixPrompt());
+            else i.setDisabled(true);
+        });
         menu.showAtMouseEvent(e);
         return menu;
+    }
+
+    /* 当前筛选命中的全部笔记 rel（去重、保持筛选结果顺序）。
+     * 没在筛选（搜索框为空）→ 空数组；@空目录 这种只命中目录的 / 没有命中 → 也是空数组。 */
+    filteredRels() {
+        const f = this.filter;
+        if (!f) return [];
+        const out = [];
+        const seen = new Set();
+        for (const r of f.list || []) {
+            const it = r && (r.item || r);
+            if (!it || !it.rel || seen.has(it.rel)) continue;
+            seen.add(it.rel);
+            out.push(it.rel);
+        }
+        return out;
+    }
+
+    /* 空白处右键「复制筛选结果 · 元数据补全提示词」：把当前筛选命中的全部文章
+     * 当成一个范围拼提示词（例如点了「缺元」之后一次拿走 25 篇）。
+     * 只拼文本 + 复制，不联网、不改文件。 */
+    copyFilteredMetaFixPrompt() {
+        const rels = this.filteredRels();
+        if (!rels.length) {
+            new obsidian_1.Notice("当前没有筛选结果：先在搜索框里筛出要补的文章（例如 @缺元），再右键空白处");
+            return null;
+        }
+        const q = String((this.filter && this.filter.q) || (this.input && this.input.value) || "").trim();
+        return this.copyMetaFixPrompt({ kind: "filter", rels }, { scopeLabel: q });
     }
 
     /* 右键「打开文件夹位置」：目录 -> 打开该目录；笔记 -> 打开它所在目录（文章目录）。
@@ -3209,6 +3261,7 @@ class FinderPanel {
             .onClick(() => this.copyArticle(item, false)));
         menu.addItem((i) => i.setTitle("复制元数据补全提示词").setIcon("clipboard-list")
             .onClick(() => this.copyMetaFixPrompt({ kind: "note", rel: item.rel })));
+        menu.addItem((i) => i.setTitle(META_FIX_FILTER_TITLE).setIcon("list-checks").setDisabled(true));
         menu.showAtMouseEvent(e);
     }
 
@@ -3270,17 +3323,22 @@ class FinderPanel {
 
     /* 右键「复制元数据补全提示词」：只拼文本 + 复制，不联网、不改任何文件。
      * 范围内没有笔记 / 没有任何体检问题时就只弹一句，不往剪贴板里塞没用的东西。 */
-    copyMetaFixPrompt(target) {
-        const res = buildMetaFixPrompt(this.index, target, { vaultRoot: this.vaultBasePath() });
+    copyMetaFixPrompt(target, extra) {
+        const opts = Object.assign({ vaultRoot: this.vaultBasePath() }, extra || {});
+        const res = buildMetaFixPrompt(this.index, target, opts);
+        const isFilter = !!(target && (target.kind === "filter" || target.kind === "list"));
         if (!res.total) {
-            new obsidian_1.Notice("这个路径下没有笔记");
+            new obsidian_1.Notice(isFilter ? "当前筛选结果里没有笔记（@空目录 这类只命中目录）" : "这个路径下没有笔记");
             return res;
         }
         if (!res.issueNotes) {
-            new obsidian_1.Notice("这个路径下 " + res.total + " 篇都没有体检问题，不用补");
+            new obsidian_1.Notice(isFilter
+                ? "筛选结果 " + res.total + " 篇都没有体检问题，不用补"
+                : "这个路径下 " + res.total + " 篇都没有体检问题，不用补");
             return res;
         }
-        this.copyText(res.text, "已复制元数据补全提示词 · " + res.issueNotes + " 篇有问题 / 共 "
+        const where = isFilter ? "筛选结果 " : "";
+        this.copyText(res.text, "已复制元数据补全提示词 · " + where + res.issueNotes + " 篇有问题 / 共 "
             + res.total + " 篇 · " + res.text.length.toLocaleString("zh-CN") + " 字");
         return res;
     }

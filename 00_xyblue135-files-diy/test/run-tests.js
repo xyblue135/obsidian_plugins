@@ -1309,13 +1309,15 @@ function textOf(el) {
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nItems = ((harness.Menu.last || {}).items || []);
             const nTitles = nItems.map((i) => i._title || "");
-            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项 / 复制元数据补全提示词",
-                nTitles.length === 8 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
+            ok("笔记行右键：创建笔记 / AI 建议目录 / 打开文件夹位置 / 删除 / 分隔线 / 复制文章两项 / 复制元数据补全提示词 / 筛选结果提示词（置灰）",
+                nTitles.length === 9 && nTitles[0] === "创建笔记 - 附带元数据模板" &&
                 /AI/.test(nTitles[1]) && nTitles[2] === "打开文件夹位置" &&
                 nTitles[3] === "删除笔记" && nTitles[4] === "" &&
                 nTitles[5] === "复制文章（含元数据）" && nTitles[6] === "复制文章（不含元数据）" &&
-                nTitles[7] === "复制元数据补全提示词",
+                nTitles[7] === "复制元数据补全提示词" && nTitles[8] === "复制筛选结果 · 元数据补全提示词",
                 nTitles.join(" | "));
+            ok("笔记行右键里「复制筛选结果」置灰、没绑 onClick（只属于空白处）",
+                nItems[8]._disabled === true && !nItems[8]._fn, String(nItems[8]._disabled));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
 
@@ -1356,12 +1358,16 @@ function textOf(el) {
             panel.render();
             const fRow = panel.rows.find((r) => r.kind === "folder");
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
-            const fTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title || "");
-            ok("目录行右键：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录 / 分隔线 / 复制元数据补全提示词",
-                fTitles.length === 7 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
+            const fItems = ((harness.Menu.last || {}).items || []);
+            const fTitles = fItems.map((i) => i._title || "");
+            ok("目录行右键：创建文件夹 / 创建笔记 - 附带元数据模板 / 让 AI 建议目录 / 打开文件夹位置 / 删除目录 / 分隔线 / 复制元数据补全提示词 / 筛选结果提示词（置灰）",
+                fTitles.length === 8 && fTitles[0] === "创建文件夹" && fTitles[1] === "创建笔记 - 附带元数据模板" &&
                 /AI/.test(fTitles[2]) && fTitles[3] === "打开文件夹位置" && fTitles[4] === "删除目录" &&
-                fTitles[5] === "" && fTitles[6] === "复制元数据补全提示词",
+                fTitles[5] === "" && fTitles[6] === "复制元数据补全提示词" &&
+                fTitles[7] === "复制筛选结果 · 元数据补全提示词",
                 fTitles.join(" | "));
+            ok("目录行右键里「复制筛选结果」也置灰",
+                fItems[7]._disabled === true && !fItems[7]._fn, String(fItems[7]._disabled));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制路径/.test(t)), fTitles.join(" | "));
 
@@ -2174,13 +2180,14 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：10 项（复制类也置灰 + 一条分隔线）",
-            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）|复制元数据补全提示词",
+        ok("空白右键：11 项（复制类也置灰 + 一条分隔线；没在筛选时「筛选结果」也灰）",
+            titles.join("|") === "创建文件夹|创建笔记 - 附带元数据模板|创建笔记 · 让 AI 建议目录|打开文件夹位置|删除目录||复制文章（含元数据）|复制文章（不含元数据）|复制元数据补全提示词|复制筛选结果 · 元数据补全提示词",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("只有「让 AI 建议目录」可点，其余七项置灰（含创建文件夹 / 复制元数据补全提示词：空白处没有落点）",
-            dis.length === 7 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 &&
-            dis.indexOf("复制元数据补全提示词") >= 0 && !dis.some((t) => /AI/.test(t)),
+        ok("没筛选时只有「让 AI 建议目录」可点，其余八项置灰（含创建文件夹 / 复制元数据补全提示词 / 复制筛选结果）",
+            dis.length === 8 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("打开文件夹位置") >= 0 &&
+            dis.indexOf("复制元数据补全提示词") >= 0 && dis.indexOf("复制筛选结果 · 元数据补全提示词") >= 0 &&
+            !dis.some((t) => /AI/.test(t)),
             "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
             menu.items.filter((i) => i._disabled).every((i) => !i._fn));
@@ -2795,6 +2802,36 @@ function textOf(el) {
         ok("没问题时不动剪贴板", copied20 === null);
         fp.copyMetaFixPrompt({ kind: "folder", rel: "09不存在" });
         ok("没笔记时不动剪贴板", copied20 === null);
+
+        /* ---- 4.5.2：空白处右键「复制筛选结果 · 元数据补全提示词」（当前筛选命中的全部文章） ---- */
+        const twoRels = ["01运维/子类/缺元文章/缺元文章.md", "01运维/子类/键名/错名.md"];
+        const fres = B(fakeIndex, { kind: "filter", rels: twoRels }, { scopeLabel: "@缺元" });
+        ok("filter 范围：只收 rels 里的篇（2 篇都有问题），文本写明当前筛选条件",
+            fres.total === 2 && fres.issueNotes === 2 && fres.kind === "filter" &&
+            fres.text.indexOf("当前筛选结果「@缺元」命中的全部笔记（2 篇）") >= 0,
+            fres.total + " 篇 / " + fres.issueNotes + " 篇有问题");
+        ok("filter 清单含这两篇、不含别处与干净的",
+            fres.text.indexOf("缺元文章.md") >= 0 && fres.text.indexOf("错名.md") >= 0 &&
+            fres.text.indexOf("干净.md") < 0 && fres.text.indexOf("别处.md") < 0);
+        fp.filter = { q: "@缺元", list: [{ item: { rel: twoRels[0] } }, { item: { rel: twoRels[0] } }, { item: { rel: twoRels[1] } }] };
+        ok("filteredRels 去重并按筛选结果顺序",
+            fp.filteredRels().join(",") === twoRels.join(","), fp.filteredRels().join(","));
+        const bm = fp.blankMenu({ preventDefault() { } });
+        const fit = bm.items.find((i) => i._title === "复制筛选结果 · 元数据补全提示词");
+        ok("空白处右键：有筛选结果时「复制筛选结果」可点（不是灰的）",
+            !!fit && !fit._disabled && typeof fit._fn === "function", fit ? "disabled=" + fit._disabled : "没这项");
+        copied20 = null;
+        if (fit && fit._fn) fit._fn();
+        const expectF = B(fakeIndex, { kind: "filter", rels: twoRels }, { scopeLabel: "@缺元" }).text;
+        ok("点它复制的是当前筛选结果的提示词（带筛选条件原文）",
+            copied20 === expectF && copied20.indexOf("当前筛选结果「@缺元」") >= 0,
+            String(copied20 && copied20.length));
+        fp.filter = { q: "@空目录", list: [] };
+        const bm2 = fp.blankMenu({ preventDefault() { } });
+        const fit2 = bm2.items.find((i) => i._title === "复制筛选结果 · 元数据补全提示词");
+        ok("筛选结果为空（@空目录 只命中目录）时该项置灰、没绑 onClick",
+            !!fit2 && fit2._disabled === true && !fit2._fn, fit2 ? String(fit2._disabled) : "没这项");
+        fp.filter = null;
     }
 
     console.log("\n" + "=".repeat(48));
