@@ -89,33 +89,6 @@
     height: 15px;
 }
 
-/* ---------- 预留 AI / RAG 按钮（第一行搜索框右侧，暂不可用） ---------- */
-
-.qf-panel .qf-ai-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    height: 28px;
-    min-width: 34px;
-    padding: 0 6px;
-    border: 1px solid var(--background-modifier-border);
-    border-radius: 0;
-    background: transparent;
-    color: var(--text-faint);
-    font-size: 10px;
-    line-height: 1;
-    letter-spacing: 0.04em;
-    box-shadow: none;
-    cursor: default;
-    opacity: 0.55;
-}
-
-.qf-panel .qf-ai-btn.is-placeholder:hover {
-    background: transparent;
-    color: var(--text-faint);
-}
-
 /* ---------- 第二行：筛选条件（默认上锁 + 灰色） ---------- */
 
 .qf-panel .qf-filterrow {
@@ -642,10 +615,10 @@
     box-shadow: inset 0 0 0 1px var(--background-modifier-border-hover);
 }
 
-.qf-panel .qf-dot[data-status="done"] { background: #2ea44f; }
-.qf-panel .qf-dot[data-status="undone"] { background: #e5484d; }
-.qf-panel .qf-dot[data-status="open"] { background: #d9a400; }
-.qf-panel .qf-dot[data-status="unopen"] { background: #9aa4b2; }
+.qf-panel .qf-dot[data-status="完成"] { background: #2ea44f; }
+.qf-panel .qf-dot[data-status="未完成"] { background: #e5484d; }
+.qf-panel .qf-dot[data-status="开放"] { background: #d9a400; }
+.qf-panel .qf-dot[data-status="私密"] { background: #9aa4b2; }
 
 /* ---------- 命中高亮 ---------- */
 
@@ -763,7 +736,7 @@
     white-space: nowrap;
 }
 
-.qf-panel .qf-fresh[data-fresh="fresh"] {
+.qf-panel .qf-fresh[data-fresh="可用"] {
     color: var(--color-green, #22a06b);
     text-shadow:
         0.8px 0 0 var(--background-primary),
@@ -772,7 +745,7 @@
         0 -0.8px 0 var(--background-primary);
 }
 
-.qf-panel .qf-fresh[data-fresh="partial"] {
+.qf-panel .qf-fresh[data-fresh="部分可用"] {
     color: var(--color-yellow, #d19a00);
     text-shadow:
         0.8px 0 0 var(--background-primary),
@@ -781,7 +754,7 @@
         0 -0.8px 0 var(--background-primary);
 }
 
-.qf-panel .qf-fresh[data-fresh="stale"] {
+.qf-panel .qf-fresh[data-fresh="不可用"] {
     color: var(--color-red, #e5484d);
     text-shadow:
         0.8px 0 0 var(--background-primary),
@@ -1362,21 +1335,21 @@
     white-space: nowrap;
 }
 
-.qf-note-meta .qf-meta-chip[data-state="done"],
-.qf-note-meta .qf-meta-chip[data-state="open"],
-.qf-note-meta .qf-meta-chip[data-state="fresh-fresh"] {
+.qf-note-meta .qf-meta-chip[data-state="完成"],
+.qf-note-meta .qf-meta-chip[data-state="开放"],
+.qf-note-meta .qf-meta-chip[data-state="fresh-可用"] {
     color: var(--color-green, #22a06b);
 }
 
-.qf-note-meta .qf-meta-chip[data-state="undone"] {
+.qf-note-meta .qf-meta-chip[data-state="未完成"] {
     color: var(--color-red, #e5484d);
 }
 
-.qf-note-meta .qf-meta-chip[data-state="fresh-partial"] {
+.qf-note-meta .qf-meta-chip[data-state="fresh-部分可用"] {
     color: var(--color-yellow, #d19a00);
 }
 
-.qf-note-meta .qf-meta-chip[data-state="fresh-stale"] {
+.qf-note-meta .qf-meta-chip[data-state="fresh-不可用"] {
     color: var(--color-red, #e5484d);
 }
 
@@ -1573,4 +1546,265 @@
     color: var(--text-muted);
     font-size: 12px;
     word-break: break-all;
+}
+
+/* ==========================================================================
+   RAG / AI 顶栏 + 检索结果 + 设置弹窗（4.8.0）
+   顶栏是最上面独立一行：和搜索框同格式的输入条 + RAG / AI / 设置三个按钮。
+   RAG 检索结果直接替换 .qf-body 里的目录树；面板全是直角，不给圆角。
+   ========================================================================== */
+
+.qf-panel .qf-ragbar {
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-panel .qf-rag-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    height: 28px;
+    min-width: 38px;
+    padding: 0 7px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.03em;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-panel .qf-rag-btn:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.qf-panel .qf-rag-btn.is-on {
+    border-color: var(--interactive-accent);
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+}
+
+.qf-panel .qf-rag-set-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 26px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-panel .qf-rag-set-btn:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.qf-panel .qf-rag-set-btn .svg-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.qf-panel .qf-body.qf-rag-body {
+    display: block;
+    padding: 6px 10px 12px;
+    overflow-y: auto;
+}
+
+.qf-body .qf-rag-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.qf-body .qf-rag-head-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.qf-body .qf-rag-back,
+.qf-body .qf-rag-build-btn {
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-size: 12px;
+    line-height: 22px;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.qf-body .qf-rag-back:hover,
+.qf-body .qf-rag-build-btn:hover {
+    background: var(--background-modifier-hover);
+}
+
+.qf-body .qf-rag-hint,
+.qf-body .qf-rag-count {
+    padding: 4px 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.qf-body .qf-rag-error {
+    padding: 8px 0;
+    color: var(--text-normal);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.qf-body .qf-rag-error-text {
+    font-size: 13px;
+    margin-bottom: 4px;
+}
+
+.qf-body .qf-rag-error-sub {
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+
+.qf-body .qf-rag-stale {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.qf-body .qf-rag-card {
+    margin-bottom: 8px;
+    padding: 8px 9px;
+    border: 1px solid var(--background-modifier-border);
+    border-left: 2px solid var(--interactive-accent);
+    border-radius: 0;
+    background: var(--background-secondary);
+    cursor: pointer;
+}
+
+.qf-body .qf-rag-card:hover {
+    background: var(--background-modifier-hover);
+}
+
+.qf-body .qf-rag-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-normal);
+    word-break: break-word;
+}
+
+.qf-body .qf-rag-path {
+    margin: 2px 0 4px;
+    font-size: 11px;
+    color: var(--text-faint);
+    word-break: break-all;
+}
+
+.qf-body .qf-rag-chunk {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--background-modifier-border);
+}
+
+.qf-body .qf-rag-chunk-head {
+    margin-bottom: 2px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.qf-body .qf-rag-chunk-text {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-normal);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* RAG 设置弹窗 */
+.qf-rag-set h3 {
+    margin: 0 0 6px;
+}
+
+.qf-rag-set .qf-rag-set-rows {
+    max-height: 52vh;
+    overflow-y: auto;
+    margin: 8px 0;
+}
+
+.qf-rag-set .qf-rag-set-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-rag-set .qf-rag-set-label {
+    flex: 1 1 42%;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-normal);
+    word-break: break-all;
+}
+
+.qf-rag-set .qf-rag-set-ctl {
+    flex: 0 1 58%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.qf-rag-set .qf-rag-set-select {
+    max-width: 100%;
+    height: 26px;
+    font-size: 12px;
+}
+
+.qf-rag-set .qf-rag-set-extra {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.qf-rag-set .qf-rag-num {
+    width: 56px;
+    padding: 3px 4px;
+    font-family: inherit;
+    font-size: 12px;
+    text-align: center;
+}
+
+.qf-rag-set .qf-rag-set-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 8px;
 }

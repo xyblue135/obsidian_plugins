@@ -3,9 +3,10 @@
  * 类型：xyblue135 开源插件
  * 说明：入口级笔记定位器。核心是「键盘流 + 拼音首字母」：
  *       - 输入 fzdl 就能找到「反向代理负载均衡」（标题逐字转拼音首字母后做子序列匹配）
- *       - 空格分词 AND；/分类 过滤目录；#标签 过滤标签；@状态 过滤 done/undone/open/unopen
+ *       - 空格分词 AND；/分类 过滤目录；#标签 过滤标签；@状态 过滤 完成/未完成/开放/私密（旧英文别名仍可用）
  *       - ↑↓ 选择，Enter 当前标签打开，Ctrl+Enter 新标签，Shift+Enter 分屏，Alt+C 复制路径
  *       元数据读自每篇的 files/metadata.json（2026-12-22 起文章 md 无 frontmatter），索引首次打开面板时惰性构建。
+ *       顶栏第二条（4.8.0）是本地离线 RAG 检索（ONNX 向量 + BM25，模型与索引在库根 00-rag/）。
  *       拼音表由 lib/pinyin.js 提供（GB2312 一级字库 + 库内实际用字，pypinyin 数据生成）。
  */
 "use strict";
@@ -55,6 +56,8 @@ const DEFAULT_SETTINGS = {
      * 纯浪费 token；需要更准的时候在弹窗里勾一下就行。 */
     aiPromptWithNotes: false,
     staleDays: 90,              // 筛「未完成」时，超过这么多天没更新算搁置（原待完成工作台的阈值）
+    /* 「复检 N 天未审查文章数据」的 N：默认 100；按钮/设置里改过就一直用它，不回落默认 */
+    recheckDays: 100,
     expandedDirs: null,         // null = 未初始化，按 defaultExpandDepth 展开
     /* 最近在面板里点开过的笔记：[{path, t}]，最新的在前，最多 40 条。
      * 只是本地面板的使用记录（存在 data.json），不写进笔记、不进 metadata.json。 */
@@ -79,6 +82,18 @@ const DEFAULT_SETTINGS = {
 
     /* 打包导出（PDF / ZIP）产物目录："" = 用系统 下载/files-diy-export；每次导出弹窗会记住你填的目录 */
     exportDir: "",
+
+    /* ---- RAG（本地离线检索，4.8.0） ----
+     * 引擎与模型都放在库根下的 ragBaseDir（默认 00-rag，不在白名单里）：
+     *   00-rag/models/bge-small-zh-v1.5/   ONNX 量化模型 + 词表
+     *   00-rag/ort/                        onnxruntime-web 运行时（js / mjs / wasm）
+     *   00-rag/index/                      manifest.json / chunks.json / vectors.f32
+     * ragSettings：null = 用 lib/rag.js 的默认设置（14 个字段都看、不限范围）；
+     *              在「RAG 设置」弹窗里改过后存完整对象（结构见 lib/rag.js normalizeRagSettings）。
+     * aiEnabled：顶栏 AI 按钮的启停状态（持久化）；AI 问答接口地址尚未接入，仅记录状态。 */
+    ragBaseDir: "00-rag",
+    ragSettings: null,
+    aiEnabled: false,
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -123,6 +138,52 @@ function ensurePinyin(app, pluginDir) {
         }
     });
     return PINYIN_PROMISE;
+}
+
+/* ---------------- RAG 库（lib/rag.js）加载 ----------------
+ * 先试 Node require（Obsidian 桌面端 / 离线测试都能直接拿到 CJS 导出）；
+ * 拿不到再用 <script> 载入挂 window.FILES_DIY_RAG（和拼音表同一种兜底）。 */
+let RAG_LIB = null;
+let RAG_LIB_PROMISE = null;
+
+function ragLibSync() {
+    if (RAG_LIB) return RAG_LIB;
+    try {
+        if (typeof window !== "undefined" && window.FILES_DIY_RAG) { RAG_LIB = window.FILES_DIY_RAG; return RAG_LIB; }
+    } catch (e) { }
+    return null;
+}
+
+function ensureRagLib(app, pluginDir) {
+    const have = ragLibSync();
+    if (have) return Promise.resolve(have);
+    if (RAG_LIB_PROMISE) return RAG_LIB_PROMISE;
+    /* 1) Node 侧直接 require（同步，最稳） */
+    try {
+        if (typeof require === "function") {
+            const mod = require("./lib/rag.js");
+            if (mod && mod.RagEngine) { RAG_LIB = mod; return Promise.resolve(RAG_LIB); }
+        }
+    } catch (e) { /* Electron 渲染进程可能不给相对 require，走 script 标签 */ }
+    /* 2) <script> 标签注入（用 getResourcePath 拿插件内文件 URL） */
+    RAG_LIB_PROMISE = new Promise((resolve) => {
+        const done = () => {
+            RAG_LIB = ragLibSync();
+            RAG_LIB_PROMISE = null;
+            if (!RAG_LIB) console.warn("[files-diy] lib/rag.js 加载失败，RAG 功能不可用");
+            resolve(RAG_LIB);
+        };
+        try {
+            const script = document.createElement("script");
+            script.src = app.vault.adapter.getResourcePath(pluginDir + "/lib/rag.js");
+            script.onload = done;
+            script.onerror = done;
+            document.head.appendChild(script);
+        } catch (e) {
+            done();
+        }
+    });
+    return RAG_LIB_PROMISE;
 }
 
 /* ---------------- 文本工具 ---------------- */
@@ -227,18 +288,22 @@ function highlightName(name, charPositions) {
 
 /* ---------------- 索引 ---------------- */
 
-/* status 与 visibility 是两个独立维度：全库有 8 篇 done+unopen、2 篇 undone+open，
- * 合成一个字段会丢信息。早期代码把 open/unopen 一起塞进 STATUS_KEYS，item.status 却只读
- * fm.status（全库只有 done/undone），导致 @open / @unopen 永远匹配不到任何笔记。 */
-const DONE_KEYS = ["done", "undone"];
-const VIS_KEYS = ["open", "unopen"];
+/* status 与 visibility 是两个独立维度，不能合并。
+ * 2026-12-23（4.8.0）起枚举全面中文化：盘上与索引统一存中文值 ——
+ *   status: "完成" | "未完成"；visibility: "开放" | "私密"；
+ *   AI_freshness: "可用" | "部分可用" | "不可用"。
+ * 读端兼容旧英文（done/undone/open/unopen/fresh/partial/stale）、旧中文「公开」与带灯写法；
+ * 写端只写中文。 */
+const DONE_KEYS = ["完成", "未完成"];
+const VIS_KEYS = ["开放", "私密"];
 const STATUS_KEYS = DONE_KEYS.concat(VIS_KEYS);   // 兼容旧引用
-const STATUS_LABEL = { done: "完成", undone: "未完成", open: "公开", unopen: "私密" };
-/* 时效三档：schema 2 存枚举 fresh / partial / stale，界面显示中文 */
-const FRESH_LABEL = { fresh: "可用", partial: "部分可用", stale: "不可用" };
+const STATUS_LABEL = { "完成": "完成", "未完成": "未完成", "开放": "开放", "私密": "私密" };
+/* 时效三档：schema 2 中文枚举，界面与存储同值 */
+const FRESH_KEYS = ["可用", "部分可用", "不可用"];
+const FRESH_LABEL = { "可用": "可用", "部分可用": "部分可用", "不可用": "不可用" };
 
 /* 搜索框下面的常用命令：点一下填进输入框，再点一下取消。
- * 一键只看一项：点按钮会换掉其它 @ 条件（想组合就自己手打「@undone @缺元」），
+ * 一键只看一项：点按钮会换掉其它 @ 条件（想组合就自己手打「@未完成 @缺元」），
  * 所以这里每一项都必须是「一眼能看懂、单独看有意义」的体检项。
  *
  * 按「查什么」分成两组，每组一行小标题：
@@ -260,12 +325,20 @@ const PRESET_GROUPS = [
     {
         label: "文章内容判断",
         items: [
-            { label: "未完成", token: "@undone", hint: "status: undone" },
-            { label: "内容过期需复核", token: "@过时", hint: "AI_freshness 是「部分可用 / 不可用」—— AI 判过时效，内容可能过时，得重新确认一遍" },
+            { label: "未完成", token: "@未完成", hint: "status: 未完成" },
+            { label: "内容部分可用", token: "@部分可用", hint: "AI_freshness: 部分可用 —— 内容有部分可能过时，需要复核" },
+            { label: "内容不可用", token: "@不可用", hint: "AI_freshness: 不可用 —— 内容已过时，优先重新确认" },
+            { label: "复检100天未审查文章数据", token: "@复检", hint: "截止到今天，超过设定天数未复检的文章（按 AI_last_verified；从未复检的也算）" },
             { label: "空白文章", token: "@空", hint: "过滤原则：token_count ≤ 10（正文基本为空，新建后还没写）" },
         ],
     },
 ];
+
+/* 「复检 N 天未审查」按钮文案：N 来自设置（默认 100，可改并持久化） */
+function recheckLabel(days) {
+    const n = Math.max(1, Math.round(Number(days) || 100));
+    return "复检" + n + "天未审查文章数据";
+}
 
 /* 扁平清单：测试、快捷键、外部引用都按这个看 */
 const PRESETS = PRESET_GROUPS.reduce((all, g) => all.concat(g.items), []);
@@ -333,20 +406,37 @@ function fmtDateTime(ms) {
         " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
 
-/* AI_freshness 归一化成三档枚举：fresh 可用 / partial 部分可用 / stale 不可用。
- * schema 2 只写枚举；读的时候兼容老中文（可用 / 部分可用 / 不可用 / 仍可用）
- * 和更早的带灯写法（🟢 仍可用 等）。「不可用」含子串「可用」，必须先判再匹配。 */
+/* ---- 枚举中文化（2026-12-23 起）----
+ * 读端兼容旧英文枚举 / 旧中文「公开」/ 带灯写法，统一返回中文规范值；写端只写中文。 */
+function normalizeStatus(v) {
+    const s = String(v == null ? "" : v).replace(/^[🟢🔴🟡⚪]\s*/u, "").trim();
+    if (!s) return "";
+    if (s === "完成" || s === "done") return "完成";
+    if (s === "未完成" || s === "undone") return "未完成";
+    return "";
+}
+
+function normalizeVisibility(v) {
+    const s = String(v == null ? "" : v).replace(/^[🟢🔴🟡⚪]\s*/u, "").trim();
+    if (!s) return "";
+    if (s === "开放" || s === "open" || s === "公开") return "开放";
+    if (s === "私密" || s === "unopen") return "私密";
+    return "";
+}
+
+/* AI_freshness 归一化成三档中文枚举：可用 / 部分可用 / 不可用。
+ * 兼容旧英文（fresh / partial / stale）、旧中文（公开性无关）和更早的带灯写法
+ * （🟢 仍可用 等）。「不可用」含子串「可用」，必须先判再匹配。 */
 function normalizeFreshness(v) {
     const s = String(v == null ? "" : v).trim();
     if (!s) return "";
-    if (s === "fresh" || s === "partial" || s === "stale") return s;
-    if (s === "不可用") return "stale";
-    if (s === "部分可用") return "partial";
-    if (s === "可用") return "fresh";
+    if (s === "可用" || s === "fresh") return "可用";
+    if (s === "部分可用" || s === "partial") return "部分可用";
+    if (s === "不可用" || s === "stale") return "不可用";
     /* 旧格式兜底 */
-    if (/🔴/.test(s) || /主体过时|高度过时|严重过时|不可用/.test(s)) return "stale";
-    if (/🟡/.test(s) || /部分过时|局部过时|部分可用/.test(s)) return "partial";
-    if (/🟢/.test(s) || /仍可用|仍然可用|未过时/.test(s)) return "fresh";
+    if (/🔴/.test(s) || /主体过时|高度过时|严重过时|不可用/.test(s)) return "不可用";
+    if (/🟡/.test(s) || /部分过时|局部过时|部分可用/.test(s)) return "部分可用";
+    if (/🟢/.test(s) || /仍可用|仍然可用|未过时|可用/.test(s)) return "可用";
     return "";
 }
 
@@ -559,8 +649,8 @@ async function writeMetadataFile(vault, notePath, data) {
  * 不再写 created：库里时间口径统一用 updated（ISO 8601），多一个 created 只会两边打架。
  * NOTE_TEMPLATE_KEYS 保留成文本形态，只是给设置页展示模板（schema 2 的结构见 README）。 */
 const NOTE_TEMPLATE_KEYS = [
-    "status: undone",
-    "visibility: unopen",
+    "status: 未完成",
+    "visibility: 私密",
     "updated: {{timestamp}}",
     "token_count: 0",
     "AI_last_verified:",
@@ -578,8 +668,8 @@ const NOTE_TEMPLATE_KEYS = [
 /* 模板对象（落盘成 JSON 用），键顺序与 NOTE_TEMPLATE_KEYS 一致 */
 function newNoteMetadata(now) {
     return {
-        status: "undone",
-        visibility: "unopen",
+        status: "未完成",
+        visibility: "私密",
         updated: isoOf(now),
         token_count: 0,
         AI_last_verified: null,
@@ -713,8 +803,8 @@ function canonicalMeta(raw) {
     const qas = qaPairs(src.AI_qa);
     const fresh = normalizeFreshness(src.AI_freshness);
     const out = {
-        status: str(src.status) || "",
-        visibility: str(src.visibility) || "",
+        status: normalizeStatus(src.status) || str(src.status) || "",
+        visibility: normalizeVisibility(src.visibility) || str(src.visibility) || "",
         updated: stamp(src.updated),
         token_count: numOr(src.token_count, 0),
         AI_last_verified: stamp(src.AI_last_verified),
@@ -796,12 +886,12 @@ function isBlankValue(v) {
  * check(raw, text) 返回空串 = 合规，返回文案 = 不合规；warn 只在合规时才看。 */
 const FORMAT_RULES = {
     status: {
-        target: "done / undone",
-        check: (v) => (/^(done|undone)$/.test(String(v).trim()) ? "" : "只能是 done 或 undone"),
+        target: "完成 / 未完成",
+        check: (v) => (/^(完成|未完成)$/.test(String(v).trim()) ? "" : "只能是 完成 或 未完成"),
     },
     visibility: {
-        target: "open / unopen",
-        check: (v) => (/^(open|unopen)$/.test(String(v).trim()) ? "" : "只能是 open 或 unopen"),
+        target: "开放 / 私密",
+        check: (v) => (/^(开放|私密)$/.test(String(v).trim()) ? "" : "只能是 开放 或 私密"),
     },
     updated: {
         target: "ISO 8601（+08:00）",
@@ -846,9 +936,9 @@ const FORMAT_RULES = {
         },
     },
     AI_freshness: {
-        target: "fresh / partial / stale",
-        check: (v) => (/^(fresh|partial|stale)$/.test(String(v).trim())
-            ? "" : "只能是 fresh（可用）/ partial（部分可用）/ stale（不可用）"),
+        target: "可用 / 部分可用 / 不可用",
+        check: (v) => (/^(可用|部分可用|不可用)$/.test(String(v).trim())
+            ? "" : "只能是 可用 / 部分可用 / 不可用"),
     },
     AI_technical_depth: {
         target: "0~100 的整数",
@@ -1139,8 +1229,8 @@ class FilesDiyIndex {
             const titles = titleItems(fm.AI_title);
             const title = titles[0] || "";
             const tags = tagItems(fm.AI_tags != null ? fm.AI_tags : fm.tags);
-            const status = String(fm.status || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
-            const vis = String(fm.visibility || "").replace(/^[🟢🔴🟡⚪]\s*/u, "").trim().toLowerCase();
+            const status = normalizeStatus(fm.status);
+            const vis = normalizeVisibility(fm.visibility);
             const mtime = (file.stat && file.stat.mtime) || 0;
             const depthRaw = String(fm.AI_technical_depth == null ? "" : fm.AI_technical_depth).trim();
             /* 所在文件夹名：库里约定「名字/名字.md」，两者对不上多半是拖错了地方。 */
@@ -1240,9 +1330,10 @@ class FilesDiyIndex {
     /* 查询串 -> { text, dirs, tags, states, vis, flags, sort }
      *
      *   /分类   #标签
-     *   @done @undone             进度
-     *   @open @unopen             公开性（@private / @pub 同义）
-     *   @过时 @旧 @新              时效（AI_freshness 三档）
+     *   @完成 @未完成             进度（旧别名 @done / @undone）
+     *   @开放 @私密               公开性（旧别名 @open / @unopen / @private / @pub）
+     *   @可用 @部分可用 @不可用     时效三档（旧别名 @新/@过时/@旧、@fresh/@partial/@stale）
+     *   @复检 @复检30              复检超期：超过 N 天未复检（裸 @复检 用设置里的天数，默认 100）
      *   @深 @深50                  技术深度 >= 50（裸 @深 默认 40，p75 是 43）
      *   @长 @长2000                篇幅（token_count，裸 @长 默认 1500，p75 是 1799）
      *   @空 @短                    空白文章（token_count ≤ 10，新建后没动过的空白）/ 短文（<800 字）
@@ -1270,17 +1361,24 @@ class FilesDiyIndex {
             if (p.startsWith("@") && p.length > 1) {
                 const v = p.slice(1).toLowerCase();
                 let m;
-                if (DONE_KEYS.indexOf(v) >= 0) { out.states.push(v); continue; }
-                if (v === "todo" || v === "pending" || v === "un") { out.states.push("undone"); continue; }
-                if (v === "ok" || v === "finish") { out.states.push("done"); continue; }
-                if (VIS_KEYS.indexOf(v) >= 0) { out.vis.push(v); continue; }
-                if (v === "private" || v === "priv") { out.vis.push("unopen"); continue; }
-                if (v === "public" || v === "pub") { out.vis.push("open"); continue; }
-                if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["partial", "stale"] }); continue; }
-                if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
-                if (v === "新" || v === "fresh" || v === "可用") { out.flags.push({ type: "fresh", any: ["fresh"] }); continue; }
-                if (v === "部分可用" || v === "part" || v === "partial") { out.flags.push({ type: "fresh", any: ["partial"] }); continue; }
-                if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["stale"] }); continue; }
+                /* 状态 / 公开性：中文为主，旧英文 token 全部保留为别名 */
+                if (DONE_KEYS.indexOf(p.slice(1)) >= 0) { out.states.push(p.slice(1)); continue; }
+                if (v === "done" || v === "ok" || v === "finish") { out.states.push("完成"); continue; }
+                if (v === "undone" || v === "todo" || v === "pending" || v === "un") { out.states.push("未完成"); continue; }
+                if (VIS_KEYS.indexOf(p.slice(1)) >= 0) { out.vis.push(p.slice(1)); continue; }
+                if (v === "open" || v === "public" || v === "pub") { out.vis.push("开放"); continue; }
+                if (v === "unopen" || v === "private" || v === "priv") { out.vis.push("私密"); continue; }
+                /* 时效：@过时 是旧的合并条件（部分可用 + 不可用），保留兼容 */
+                if (v === "过时" || v === "stale") { out.flags.push({ type: "fresh", any: ["部分可用", "不可用"] }); continue; }
+                if (v === "旧" || v === "old") { out.flags.push({ type: "fresh", any: ["不可用"] }); continue; }
+                if (v === "新" || v === "fresh" || v === "可用") { out.flags.push({ type: "fresh", any: ["可用"] }); continue; }
+                if (v === "部分可用" || v === "part" || v === "partial") { out.flags.push({ type: "fresh", any: ["部分可用"] }); continue; }
+                if (v === "不可用" || v === "unusable") { out.flags.push({ type: "fresh", any: ["不可用"] }); continue; }
+                /* 复检超期：@复检（用设置里的天数）或 @复检30（临时指定天数） */
+                if ((m = /^复检(\d+)?$/.exec(v))) {
+                    out.flags.push({ type: "recheck", days: m[1] ? Number(m[1]) : null });
+                    continue;
+                }
                 /* 元数据是否齐全：原来只有「待完成工作台」会告诉你差哪几项，现在一个条件就筛出来 */
                 if (v === "缺元" || v === "缺元数据" || v === "缺" || v === "nometa") { out.flags.push({ type: "missing" }); continue; }
                 if (v === "全元" || v === "元数据齐全" || v === "hasmeta") { out.flags.push({ type: "complete" }); continue; }
@@ -1355,8 +1453,15 @@ class FilesDiyIndex {
                 /* 只在「面板里点开过、且还在记录里」的笔记 */
                 if (!recentAt || !recentAt.has(item.path)) return false;
             } else if (f.type === "recentdone") {
-                /* 近期完成 = 状态为 done（排序与截断 40 篇在 search 末尾做） */
-                if (item.status !== "done") return false;
+                /* 近期完成 = 状态为 完成（排序与截断 40 篇在 search 末尾做） */
+                if (item.status !== "完成") return false;
+            } else if (f.type === "recheck") {
+                /* 复检超期：AI_last_verified 早于「今天 - N 天」，或从未复检（verified=0） */
+                const n = f.days != null
+                    ? f.days
+                    : (Number(this.plugin && this.plugin.settings && this.plugin.settings.recheckDays) || 100);
+                const cut = Date.now() - n * 86400000;
+                if (item.verified && item.verified >= cut) return false;
             }
         }
         return true;
@@ -1479,7 +1584,7 @@ class FilesDiyIndex {
             }
             if (!ok) continue;
             // 未完成 / 近期编辑的微调（只到 5 分，绝不参与决定主命中档的胜负）
-            if (this.plugin.settings.markUndone && item.status === "undone") total += 5;
+            if (this.plugin.settings.markUndone && item.status === "未完成") total += 5;
             if (!parsed.sort && Date.now() - item.mtime < 30 * 86400000) total += 5;
             results.push({ item, score: total, charPos });
         }
@@ -1796,13 +1901,17 @@ function resolveDirAgainst(path, allDirs) {
  *
  * 检测口径与面板上那 8 个条件按钮严格一致（面板报什么这里就列什么，不另搞一套）：
  *   文章结构判断：缺元(@缺元) / 键名错误(@未知键) / 键值格式校验(@格式) / 名字格式(@名字) / 异名(@异名)
- *   文章内容判断：未完成(@undone) / 内容过期需复核(@过时) / 空白文章(@空)
+ *   文章内容判断：未完成(@未完成) / 内容部分可用(@部分可用) / 内容不可用(@不可用) / 复检超期(@复检) / 空白文章(@空)
  * 一个路径下可能几十篇有问题，所以清单紧凑（每篇几行），不带正文 —— AI 自己会去读文件。 */
 
-const META_FIX_KINDS = ["缺元", "键名错误", "键值格式校验", "名字格式", "异名", "未完成", "内容过期需复核", "空白文章"];
+const META_FIX_KINDS = [
+    "缺元", "键名错误", "键值格式校验", "名字格式", "异名",
+    "未完成", "内容部分可用", "内容不可用", "复检超期", "空白文章",
+];
 
-/* 单篇笔记 -> 问题行（没有问题时返回空数组）。行首就是类别名，统计与清单共用。 */
-function metaFixIssues(item) {
+/* 单篇笔记 -> 问题行（没有问题时返回空数组）。行首就是类别名，统计与清单共用。
+ * opts.recheckDays 决定「复检超期」的阈值（默认 100，来自设置）。 */
+function metaFixIssues(item, opts) {
     const it = item || {};
     const fmt = it.format || {};
     const out = [];
@@ -1825,9 +1934,20 @@ function metaFixIssues(item) {
     if (it.dirName && it.dirName !== it.name) {
         out.push("异名：文件名「" + it.name + "」 ≠ 文件夹名「" + it.dirName + "」");
     }
-    if (it.status === "undone") out.push("未完成（status: undone）");
-    if (it.freshness === "partial" || it.freshness === "stale") {
-        out.push("内容过期需复核（AI_freshness: " + it.freshness + "）");
+    if (it.status === "未完成") out.push("未完成（status: 未完成）");
+    if (it.freshness === "部分可用") out.push("内容部分可用（AI_freshness: 部分可用）");
+    if (it.freshness === "不可用") out.push("内容不可用（AI_freshness: 不可用）");
+    /* 复检超期：AI_last_verified 为空或早于「今天 - N 天」。
+     * 只有索引产出的 item 才带数字 verified（从未复检 = 0）；手写夹具没这个字段就不报。 */
+    const recheckDays = Math.max(1, Math.round(Number(opts && opts.recheckDays) || 100));
+    const cut = Date.now() - recheckDays * 86400000;
+    if (typeof it.verified === "number") {
+        if (!it.verified) {
+            out.push("复检超期：从未复检（AI_last_verified 为空，阈值 " + recheckDays + " 天）");
+        } else if (it.verified < cut) {
+            const days = Math.floor((Date.now() - it.verified) / 86400000);
+            out.push("复检超期：AI_last_verified " + fmtDateTime(it.verified) + " 距今 " + days + " 天（阈值 " + recheckDays + " 天）");
+        }
     }
     /* 与 @空 同口径：token_count ≤ 10 就是空白文章（缺 token_count 也按空白处理） */
     if (!(Number(it.tokens) > 10)) out.push("空白文章（token_count: " + it.tokens + "）");
@@ -1876,8 +1996,9 @@ function buildMetaFixPrompt(index, target, opts) {
     const counts = {};
     for (const k of META_FIX_KINDS) counts[k] = 0;
     let issueCount = 0;
+    const recheckDays = Math.max(1, Math.round(Number(o.recheckDays) || 100));
     for (const it of items) {
-        const issues = metaFixIssues(it);
+        const issues = metaFixIssues(it, { recheckDays });
         if (issues.length) issueCount += 1;
         for (const line of issues) {
             for (const k of META_FIX_KINDS) {
@@ -1909,19 +2030,19 @@ function buildMetaFixPrompt(index, target, opts) {
     const listTitle = isUpdate ? "【更新清单】（范围内全部文章）" : "【问题清单】";
     const listEmpty = isUpdate
         ? "（范围内没有文章）"
-        : "（无：该范围内所有文章都通过了这 8 类体检）";
+        : "（无：该范围内所有文章都通过了这 10 类体检）";
 
     const hardRules = [
         "1. 元数据只写进 <文章目录>/files/metadata.json。**不要给 .md 加 frontmatter，不要改正文**。",
-        "2. metadata.json 顶层是固定的 14 键 JSON 对象（顺序照旧，不增不减）：",
-        "   - status: \"done\" | \"undone\"（工作流状态，不是 AI 内容）",
-        "   - visibility: \"open\" | \"unopen\"",
+        "2. metadata.json 顶层是固定的 14 键 JSON 对象（顺序照旧，不增不减；枚举值全部用中文）：",
+        "   - status: \"完成\" | \"未完成\"（工作流状态，不是 AI 内容）",
+        "   - visibility: \"开放\" | \"私密\"",
         "   - updated: ISO 8601 带时区，如 \"2026-12-22T21:43:52.000+08:00\"",
         "   - token_count: 非负整数",
         "   - AI_last_verified: ISO 8601 时间（上次复核是否过时的时间）",
         "   - AI_title: 字符串数组，≥1 条、不重复、每条单行（只写标题文字，不带书名号/列表符）",
         "   - AI_tags: 字符串数组，1~7 个、不重复、不含空格（用 - 连接）、不带 # 前缀",
-        "   - AI_freshness: \"fresh\" | \"partial\" | \"stale\"",
+        "   - AI_freshness: \"可用\" | \"部分可用\" | \"不可用\"",
         "   - AI_technical_depth: 0~100 的整数",
         "   - AI_freshness_note: 字符串，≤300 字",
         "   - AI_summary_short: 字符串，≤100 字",
@@ -1947,15 +2068,17 @@ function buildMetaFixPrompt(index, target, opts) {
         "- 键值格式校验：把不合规的值改成合规形态（类型 / 枚举 / 字数 / 格式），语义不变。",
         "- 名字格式（结构不合约定「分类 / 名字 / 名字.md」）：md 文件名 / 所在目录名不合规 —— 目标是保证这套结构的兼容性（链接解析、跨平台、URL 编码都稳）：不能含空格、`# % [ ] | ^` 等保留字符，不能以 `.` 开头/结尾，也不能超过 60 字。**按文章正文内容拟一个新名字**（不是只把空格删掉）：名字要适配这篇的内容，满足上面全部规则、中文为主、干净可读（≤60 字）；**尽可能保持原标题、不大幅改动**（只改掉不合规的字符 / 不必要的词，尽量保留原名的关键信息）。**本轮不要改名、不要移动文件**：只把「拟改成什么新名字 + 理由 + 改法是改 md 名还是连文件夹名一起改」写进文末【改名计划表】，等作者核对、圈定哪些要改之后，第二轮再执行。",
         "- 异名（文件名 ≠ 所在文件夹名，库里约定「名字/名字.md」）：**按正文内容给两个候选名打分**（各 1~10 分）——① md 文件名、② 所在文件夹名 —— 看哪个更像这篇内容的标题 / 核心主题、哪个更准确可读。得分高者保留，另一个按得分高者对齐（改文件夹名或 md 文件名）；**若两者都不够准，就以正文重新拟一个新名字，统一两边**（同样尽可能保持原标题不大幅改动）；分数相同且都不差时保留 md 文件名、把文件夹名对齐它。**本轮不要改名、不要移动文件**：只把「打分 + 建议怎么对齐（改哪个）+ 理由」写进【改名计划表】，等作者确认后第二轮再执行。",
-        "- 未完成（status: undone）：这是状态，不是错误；**不要改成 done**，但其余 10 个 AI_ 字段照常按硬规则 5 " + modeLabel + "。",
-        "- 内容过期需复核（AI_freshness 是 partial / stale）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note；10 个 AI_ 字段全部按最新正文再核一遍（含 AI_last_verified 写今天）。",
+        "- 未完成（status: 未完成）：这是状态，不是错误；**不要改成 完成**，但其余 10 个 AI_ 字段照常按硬规则 5 " + modeLabel + "。",
+        "- 内容部分可用（AI_freshness 是 部分可用）：按正文现在是否还准确重新判：更新 AI_freshness、重写 AI_freshness_note；10 个 AI_ 字段全部按最新正文再核一遍（含 AI_last_verified 写今天）。",
+        "- 内容不可用（AI_freshness 是 不可用）：这篇内容已过时，**重点复核**：按正文逐项重判 10 个 AI_ 字段（含 AI_title / AI_tags / 摘要 / 点评 / 问答），更新 AI_freshness 与 AI_freshness_note 说明为什么不可用 / 是否已修正，AI_last_verified 写今天。",
+        "- 复检超期（AI_last_verified 早于阈值 " + recheckDays + " 天，或从未复检）：按当前正文重新走一遍完整复检：逐项核对 10 个 AI_ 字段是否还准确，过时/不符的改写，AI_last_verified 写今天，并按最新正文重判 AI_freshness 与 AI_freshness_note。",
         "- 空白文章（token_count ≤ 10，正文基本为空）：**不要凭空编正文或摘要**；可以按文件名 / 目录名给出 AI_title（以及确实能确定的信息），AI_summary_short / AI_summary_long / AI_take / AI_qa 保持 null，并在回报里注明「空白文章，等作者补正文」。",
     ];
 
     const updateFocus = [
         "【更新重点】",
         "- 这次是「更新」不是「只补空」：清单里**每一篇**都要通读当前正文，把 10 个 AI_ 字段按现在的内容重新评估；哪怕体检没报问题也要复核。",
-        "- 重点刷新时效：按正文内容是否还准确、依赖的信息是否可能过期，重新判 AI_freshness（fresh / partial / stale），并重写 AI_freshness_note 说明理由。",
+        "- 重点刷新时效：按正文内容是否还准确、依赖的信息是否可能过期，重新判 AI_freshness（可用 / 部分可用 / 不可用），并重写 AI_freshness_note 说明理由。",
         "- AI_last_verified 一律写成今天（ISO 8601 带 +08:00）。",
         "- AI_title / AI_tags / AI_technical_depth / AI_summary_short / AI_summary_long / AI_take / AI_qa 过时或不准的要改写；仍然准确的可保留，但不得放着旧摘要不管。",
         "- 不编造正文里没有的事实；空白文章仍按上面「空白文章」规则处理。",
@@ -2449,6 +2572,16 @@ class FinderPanel {
         this._saveTimer = 0;
         this.newbarFolder = null;         // 新建条当前的目标目录（右键点的那个）
         this.onEscape = null;
+        /* RAG 结果视图（4.8.0）：ragMode = 正文区被 RAG 结果替换（不是目录树）。
+         * mode 仍然只管目录树那套（tree / filter），两者互不干扰。 */
+        this.ragMode = false;
+        this.ragState = "idle";           // idle | empty | loading | done | error
+        this.ragQuery = "";
+        this.ragResults = null;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragRows = [];
+        this.ragBuildInfo = null;
     }
 
     get index() { return this.plugin.index; }
@@ -2461,6 +2594,59 @@ class FinderPanel {
         root.empty();
         root.addClass("qf-panel");
         if (this.compact) root.addClass("is-compact");
+
+        /* 顶栏：AI / RAG 检索条 —— 最上面独立一行，与下面搜索框同格式。
+         * 右边三个按钮：
+         *   RAG  = 跑本地离线检索（ONNX 向量 + BM25 融合），结果直接替换下面的目录树；再点回到目录树
+         *   AI   = 启停开关（持久化 settings.aiEnabled；AI 问答接口地址还没接，先占位）
+         *   设置 = RAG 设置弹窗（选索引哪些元数据字段 / 时间范围 / 技术深度范围） */
+        const ragRow = root.createDiv({ cls: "qf-head qf-ragbar" });
+        this.ragInput = ragRow.createEl("input", {
+            type: "text",
+            cls: "qf-input qf-rag-input",
+            attr: {
+                placeholder: "RAG 语义查找：直接问一句话，回车检索（结果替换下面的目录树）",
+                spellcheck: "false",
+                autocomplete: "off",
+            },
+        });
+        this.ragInput.addEventListener("keydown", (e) => {
+            if (!e) return;
+            if (e.key === "Enter") {
+                if (e.preventDefault) e.preventDefault();
+                void this.runRagSearch();
+            } else if (e.key === "Escape" && this.ragMode) {
+                if (e.preventDefault) e.preventDefault();
+                this.backToTree();
+            }
+        });
+        this.ragBtn = ragRow.createEl("button", {
+            cls: "qf-rag-btn",
+            text: "RAG",
+            attr: { "aria-label": "RAG 本地检索", title: "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）\n结果替换目录树；再点一次回到目录树" },
+        });
+        this.ragBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleRag();
+        });
+        this.aiBtn = ragRow.createEl("button", {
+            cls: "qf-rag-btn qf-ai-toggle",
+            text: "AI",
+            attr: { "aria-label": "AI 启停", title: "AI 启停开关（状态会记住）；AI 问答接口地址尚未接入，当前检索仍走本地 RAG" },
+        });
+        this.aiBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleAi();
+        });
+        this.ragSetBtn = ragRow.createEl("button", {
+            cls: "qf-rag-set-btn",
+            attr: { "aria-label": "RAG 设置", title: "RAG 设置：自定义索引哪些元数据字段与取值范围" },
+        });
+        try { obsidian_1.setIcon(this.ragSetBtn, "settings"); } catch (e) { this.ragSetBtn.setText("⚙"); }
+        this.ragSetBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.openRagSettings();
+        });
 
         const head = root.createDiv({ cls: "qf-head" });
         this.input = head.createEl("input", {
@@ -2476,15 +2662,6 @@ class FinderPanel {
         });
         this.input.addEventListener("input", () => this.onInput());
         this.input.addEventListener("keydown", (e) => this.onKey(e));
-
-        /* 预留的 UI 按钮：后期接 RAG / AI 的入口。目前只占位（无效状态），点了什么也不做，
-         * 别把这里的 disabled 去掉当成 bug。 */
-        this.aiBtn = head.createEl("button", {
-            cls: "qf-ai-btn is-placeholder",
-            text: "AI",
-            attr: { "aria-label": "预留：后期接入 RAG / AI 搜索", title: "预留接口 · 后期接入 RAG / AI（暂不可用）" },
-        });
-        this.aiBtn.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); });
 
         /* 第二行：筛选条件（一键只看一项）。
          * 这一行平时是「上锁 + 灰掉」的：单点筛选很容易误触、又把树剪得只剩几条，
@@ -2547,8 +2724,10 @@ class FinderPanel {
 
     destroy() {
         this.destroyed = true;
+        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的 RAG 检索
         this.rows = [];
         this.tailRows = [];
+        this.ragRows = [];
         this.expanded = null;
         if (this._saveTimer) window.clearTimeout(this._saveTimer);
     }
@@ -2816,7 +2995,18 @@ class FinderPanel {
             const group = box.createDiv({ cls: "qf-preset-group" });
             group.createDiv({ cls: "qf-preset-head", text: g.label });
             const row = group.createDiv({ cls: "qf-preset-row" });
-            for (const p of g.items) this.addChip(row, p.label, p.token, p.hint);
+            for (const p of g.items) {
+            const label = p.token === "@复检" ? recheckLabel(this.settings.recheckDays) : p.label;
+            const chip = this.addChip(row, label, p.token, p.hint);
+            if (p.token === "@复检") {
+                this.recheckChip = chip;
+                chip.title = label + "\n" + p.hint + "\n点击筛选 · 双击改天数（当前 " + (Number(this.settings.recheckDays) || 100) + " 天）";
+                chip.addEventListener("dblclick", (e) => {
+                    if (e && e.preventDefault) e.preventDefault();
+                    this.editRecheckDays();
+                });
+            }
+        }
         }
 
         /* 第三组：最近打开 + 最近完成，并排两个按钮。文案带条数，一眼知道有多少。 */
@@ -2834,12 +3024,23 @@ class FinderPanel {
                 this.recentEl,
                 this.recentDoneLabel(),
                 "@最近完成",
-                "status 为 done 的文章，按更新时间倒序取最近 " + RECENT_MAX + " 篇（第一行最新）\n"
+                "status 为 完成 的文章，按更新时间倒序取最近 " + RECENT_MAX + " 篇（第一行最新）\n"
                 + "平铺显示，不显示所在目录层级"
             );
         }
         this.syncPresets();
         this.applyFilterLock();
+    }
+
+    /* 双击「复检 N 天未审查」按钮：弹窗改 N，保存到 settings.recheckDays 并立刻刷新面板 */
+    editRecheckDays() {
+        const modal = new RecheckDaysModal(this.app, this.plugin, () => {
+            if (this.destroyed) return;
+            this.renderPresets();
+            this.onInput();
+        });
+        modal.open();
+        return modal;
     }
 
     /* 「最近打开 12」；还没点过任何一篇时不带数字 */
@@ -2853,7 +3054,7 @@ class FinderPanel {
     recentDoneLabel() {
         const items = this.index.ensure().items || [];
         let n = 0;
-        for (const it of items) if (it.status === "done") n += 1;
+        for (const it of items) if (it.status === "完成") n += 1;
         if (n > RECENT_MAX) n = RECENT_MAX;
         return n ? "最近完成 " + n : "最近完成";
     }
@@ -2913,19 +3114,288 @@ class FinderPanel {
         this.focus();
     }
 
+    /* ---------- 顶栏：RAG 检索 / AI 启停 / RAG 设置（4.8.0） ---------- */
+
+    paintRagBar() {
+        const aiOn = !!(this.settings && this.settings.aiEnabled);
+        if (this.ragBtn) {
+            this.ragBtn.toggleClass("is-on", !!this.ragMode);
+            this.ragBtn.title = this.ragMode
+                ? "RAG 本地检索中 · 再点一次回到目录树"
+                : "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）\n结果替换目录树";
+        }
+        if (this.aiBtn) {
+            this.aiBtn.toggleClass("is-on", aiOn);
+            this.aiBtn.title = (aiOn ? "AI 已开启（点击关闭）" : "AI 已关闭（点击开启）")
+                + "\nAI 问答接口地址尚未接入；回车检索仍走本地 RAG";
+        }
+        if (this.ragInput) {
+            const ph = aiOn
+                ? "AI / RAG 查找：一句话提问，回车检索（AI 接口未接入，先用本地 RAG）"
+                : "RAG 语义查找：直接问一句话，回车检索（结果替换下面的目录树）";
+            if (this.ragInput.placeholder !== ph) { try { this.ragInput.placeholder = ph; } catch (e) { } }
+        }
+    }
+
+    /* AI 按钮：只负责启停（持久化 settings.aiEnabled）。AI 问答接口地址没接，先记录状态。 */
+    toggleAi() {
+        const next = !(this.settings && this.settings.aiEnabled);
+        if (this.settings) this.settings.aiEnabled = next;
+        if (this.plugin && typeof this.plugin.saveSettings === "function") {
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+        }
+        this.paintRagBar();
+        new obsidian_1.Notice(next
+            ? "AI：已开启（问答接口地址尚未接入，当前先用本地 RAG）"
+            : "AI：已关闭");
+        return next;
+    }
+
+    /* RAG 按钮：在「RAG 结果视图」和「目录树」之间切换 */
+    toggleRag() {
+        if (this.ragMode) { this.backToTree(); return; }
+        void this.runRagSearch();
+    }
+
+    backToTree() {
+        this.ragMode = false;
+        this.ragState = "idle";
+        this.ragQuery = "";
+        this.ragResults = null;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = null;
+        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
+        this.paintRagBar();
+        this.renderTree();
+    }
+
+    /* 跑一次 RAG 检索：结果替换目录树（ragMode = true）。返回结果对象（失败/空返回 null） */
+    async runRagSearch(opts) {
+        const q = String((this.ragInput && this.ragInput.value) || "").trim();
+        this.ragMode = true;
+        this.ragQuery = q;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = null;
+        this.paintRagBar();
+        if (!q) {
+            this.ragState = "empty";
+            this.ragResults = null;
+            this.render();
+            return null;
+        }
+        this.ragState = "loading";
+        this.ragResults = null;
+        this.render();
+        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
+        try {
+            if (!this.plugin || typeof this.plugin.ragSearch !== "function") throw new Error("RAG 引擎未接入");
+            const res = await this.plugin.ragSearch(q, opts);
+            if (this.destroyed || seq !== this._ragSeq) return res;
+            this.ragResults = res;
+            this.ragState = "done";
+            this.render();
+            return res;
+        } catch (e) {
+            if (this.destroyed || seq !== this._ragSeq) return null;
+            this.ragError = String((e && e.message) || e);
+            this.ragCode = (e && e.code) || "";
+            this.ragState = "error";
+            this.render();
+            return null;
+        }
+    }
+
+    /* 「建立索引 / 重建索引」：在结果区显示进度，建完自动重跑当前检索 */
+    async rebuildRagThenSearch() {
+        if (!this.plugin || typeof this.plugin.buildRagIndex !== "function") {
+            new obsidian_1.Notice("RAG 索引接口不可用");
+            return null;
+        }
+        this.ragState = "loading";
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = { phase: "prepare", done: 0, total: 0 };
+        this.render();
+        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
+        const paint = (done, total, phase) => {
+            if (this.destroyed || seq !== this._ragSeq) return;
+            this.ragBuildInfo = { phase, done, total };
+            let txt = "正在建立 RAG 索引：读取文章…";
+            if (phase === "embed") txt = "正在建立 RAG 索引：向量化 " + done + " / " + total;
+            try {
+                if (this.body && typeof this.body.querySelector === "function") {
+                    const hint = this.body.querySelector(".qf-rag-hint");
+                    if (hint) hint.textContent = txt;
+                }
+            } catch (e) { }
+        };
+        try {
+            await this.plugin.buildRagIndex({ onProgress: paint });
+        } catch (e) {
+            if (this.destroyed || seq !== this._ragSeq) return null;
+            this.ragState = "error";
+            this.ragError = String((e && e.message) || e);
+            this.ragCode = (e && e.code) || "";
+            this.ragBuildInfo = null;
+            this.render();
+            return null;
+        }
+        if (this.destroyed || seq !== this._ragSeq) return null;
+        return await this.runRagSearch();
+    }
+
+    /* 齿轮按钮：RAG 设置弹窗（索引哪些元数据字段 / 时间范围 / 技术深度范围 / topK） */
+    openRagSettings() {
+        const show = (lib) => {
+            if (this.destroyed) return null;
+            const modal = new RagSettingsModal(this.app, this.plugin, lib, (saved) => {
+                if (this.destroyed) return;
+                if (saved && saved.rebuild) void this.rebuildRagThenSearch();
+                else if (this.ragMode) void this.runRagSearch();
+            });
+            modal.open();
+            this._ragSettingsModal = modal;
+            return modal;
+        };
+        const have = ragLibSync();
+        if (have) return show(have);
+        if (this.plugin && typeof this.plugin.ragLib === "function") {
+            return Promise.resolve(this.plugin.ragLib()).then((lib) => {
+                if (!lib) { new obsidian_1.Notice("lib/rag.js 加载失败，无法打开 RAG 设置"); return null; }
+                return show(lib);
+            });
+        }
+        new obsidian_1.Notice("lib/rag.js 尚未加载，稍后再试");
+        return null;
+    }
+
+    openRagResult(r) {
+        const rel = r && r.rel;
+        if (!rel) return;
+        const name = r.name || String(rel).split("/").pop().replace(/\.md$/i, "");
+        const item = { path: rel, name, rel, file: null };
+        if (this.plugin && typeof this.plugin.recordRecent === "function") this.plugin.recordRecent(rel);
+        if (!openNoteFile(this.app, item, false)) {
+            try { this.app.workspace.openLinkText(rel, "", false); } catch (e) { }
+        }
+    }
+
+    /* 正文区显示 RAG 结果（替代目录树）：每篇一张卡片（标题 + 路径 + 命中块），点开文章 */
+    renderRagResults() {
+        const body = this.body;
+        if (!body) return;
+        if (this.hitbarEl) this.hitbarEl.addClass("is-hidden");
+        this.rows = [];
+        this.tailRows = [];
+        this.ragRows = [];
+        body.empty();
+        if (typeof body.addClass === "function") body.addClass("qf-rag-body");
+
+        const top = body.createDiv({ cls: "qf-rag-head" });
+        top.createSpan({
+            cls: "qf-rag-head-title",
+            text: this.ragQuery ? ("RAG 检索：「" + this.ragQuery + "」") : "RAG 检索",
+        });
+        const back = top.createEl("button", { cls: "qf-rag-back", text: "返回目录" });
+        back.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.backToTree(); });
+
+        if (this.ragState === "empty") {
+            body.createDiv({
+                cls: "qf-empty",
+                text: "在上面的 RAG 条里输入一句自然语言问题（回车或点 RAG）—— 本地离线检索，不联网。",
+            });
+            return;
+        }
+        if (this.ragState === "loading") {
+            let txt = "正在检索…（本地 ONNX 向量 + BM25 融合）";
+            if (this.ragBuildInfo) {
+                const bi = this.ragBuildInfo;
+                txt = bi.phase === "embed"
+                    ? ("正在建立 RAG 索引：向量化 " + bi.done + " / " + bi.total)
+                    : "正在建立 RAG 索引：读取文章…";
+            }
+            body.createDiv({ cls: "qf-rag-hint", text: txt });
+            return;
+        }
+        if (this.ragState === "error") {
+            const noIdx = this.ragCode === "NO_INDEX";
+            const box = body.createDiv({ cls: "qf-rag-error" });
+            box.createDiv({
+                cls: "qf-rag-error-text",
+                text: noIdx ? "RAG 索引还没有建立。" : ("RAG 检索失败：" + this.ragError),
+            });
+            if (noIdx) {
+                box.createDiv({
+                    cls: "qf-rag-error-sub",
+                    text: "首次使用需要把白名单内的文章切块，并跑一遍本地 ONNX 向量化（只跑一次；之后改文章只增量更新）。",
+                });
+                const mk = box.createEl("button", { cls: "qf-rag-build-btn mod-cta", text: "建立索引" });
+                mk.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
+            } else {
+                const retry = box.createEl("button", { cls: "qf-rag-build-btn", text: "重试" });
+                retry.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.runRagSearch(); });
+            }
+            return;
+        }
+        const res = this.ragResults || { query: this.ragQuery, results: [] };
+        if (res.stale) {
+            const warn = body.createDiv({ cls: "qf-rag-stale" });
+            warn.createSpan({ text: "索引是按旧的 RAG 设置建立的，结果可能不完整。" });
+            const rb = warn.createEl("button", { cls: "qf-rag-build-btn", text: "重建索引" });
+            rb.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
+        }
+        const list = res.results || [];
+        if (!list.length) {
+            body.createDiv({
+                cls: "qf-empty",
+                text: "没有检索到相关内容。换个说法，或检查 RAG 设置里是不是把相关字段 / 范围排除掉了。",
+            });
+            return;
+        }
+        body.createDiv({ cls: "qf-rag-count", text: "命中 " + list.length + " 篇（向量 + 关键词融合排序）" });
+        for (const r of list) {
+            const card = body.createDiv({ cls: "qf-rag-card" });
+            try { card.dataset.rel = r.rel || ""; } catch (e) { }
+            const name = r.name || String(r.rel || "").split("/").pop().replace(/\.md$/i, "");
+            card.createDiv({ cls: "qf-rag-title", text: name });
+            card.createDiv({ cls: "qf-rag-path", text: r.rel || "" });
+            for (const c of (r.chunks || [])) {
+                const ch = card.createDiv({ cls: "qf-rag-chunk" });
+                const head = c.heading ? c.heading : (c.kind === "meta" ? "元数据" : "正文");
+                ch.createDiv({ cls: "qf-rag-chunk-head", text: head });
+                ch.createDiv({ cls: "qf-rag-chunk-text", text: String(c.text || "").slice(0, 260) });
+            }
+            card.addEventListener("click", (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                this.openRagResult(r);
+            });
+            this.ragRows.push({ rel: r.rel, el: card, result: r });
+        }
+    }
+
     /* ---------- 渲染分派 ---------- */
 
-    /* 只有一种视图：目录树。条件不是「切到另一个页面去搜」，
+    /* 平时只有一种视图：目录树。条件不是「切到另一个页面去搜」，
      * 而是「在树上把不符合的枝叶剪掉」——上层的分类位置必须还在，
-     * 否则就没法一眼看出「这批未完成集中在哪个目录」。 */
+     * 否则就没法一眼看出「这批未完成集中在哪个目录」。
+     * RAG 检索时正文区临时换成结果卡片（ragMode），退出后回到原来的目录树。 */
     render() {
         if (!this.input || this.destroyed) return;
+        this.paintRagBar();
         this.syncPresets();
+        if (this.ragMode) { this.renderRagResults(); return; }
         this.renderTree();
     }
 
     /* 文件增删改后刷新：当前行留在原位（新建/删除发生在别处时，别把视线甩走） */
     refresh() {
+        if (this.ragMode) {
+            /* RAG 结果视图不跟着目录树刷新；只对齐顶栏状态（设置 / AI 开关可能在别处变过） */
+            this.paintRagBar();
+            return;
+        }
         const prev = this.rows[this.active] ? this.rows[this.active].node : null;
         const anchor = this.captureAnchor(prev);
         this.syncPresets();
@@ -2933,6 +3403,14 @@ class FinderPanel {
     }
 
     onInput() {
+        /* 在目录树搜索框里一打字就退出 RAG 结果视图（用户回到找目录树了） */
+        if (this.ragMode) {
+            this.ragMode = false;
+            this.ragState = "idle";
+            this.ragResults = null;
+            this.ragBuildInfo = null;
+            this.paintRagBar();
+        }
         this.syncPresets();
         this.renderTree();
     }
@@ -3016,6 +3494,7 @@ class FinderPanel {
      * 用来做「展开/折叠后视线不动」（见 captureAnchor / restoreAnchor）。 */
     renderTree(opts) {
         if (!this.body || this.destroyed) return;
+        if (typeof this.body.removeClass === "function") this.body.removeClass("qf-rag-body");
         const anchor = (opts && opts.anchor) || null;
         const q = String((this.input && this.input.value) || "").trim();
         this.mode = q ? "filter" : "tree";
@@ -3178,13 +3657,13 @@ class FinderPanel {
          * 这是原「待完成工作台」里唯一没法在树上直接看出来的东西
          * （树上只告诉你「哪些目录里还有没写完的」）。 */
         let stats = null;
-        if (parsed.states.indexOf("undone") >= 0) {
+        if (parsed.states.indexOf("未完成") >= 0) {
             const staleDays = Number(this.settings.staleDays) || 90;
             const cut = Date.now() - staleDays * 86400000;
             let done = 0, stale = 0;
             for (const it of this.index.items) {
-                if (it.status === "done") done++;
-                else if (it.status === "undone" && it.updated && it.updated < cut) stale++;
+                if (it.status === "完成") done++;
+                else if (it.status === "未完成" && it.updated && it.updated < cut) stale++;
             }
             const all = this.index.items.length;
             stats = { done, all, stale, staleDays, rate: all ? Math.round((done / all) * 1000) / 10 : 0 };
@@ -3434,7 +3913,7 @@ class FinderPanel {
     copyFilteredMetaFixPrompt(mode) {
         const rels = this.filteredRels();
         if (!rels.length) {
-            new obsidian_1.Notice("当前没有筛选结果：先在搜索框里筛出要处理的文章（例如 @缺元 / @过时），再右键空白处");
+            new obsidian_1.Notice("当前没有筛选结果：先在搜索框里筛出要处理的文章（例如 @缺元 / @不可用），再右键空白处");
             return null;
         }
         const q = String((this.filter && this.filter.q) || (this.input && this.input.value) || "").trim();
@@ -3504,8 +3983,8 @@ class FinderPanel {
         /* 私密 = 整行压到 30% 透明度（CSS 里 .qf-note.is-private）。
          * 行样式只由笔记自身的元数据（files/metadata.json）决定，筛不筛选都一样：
          * 按「私密」按钮前后是同一批行，样式不能因为条件变了就翻脸。 */
-        if (item.visibility === "unopen") row.addClass("is-private");
-        if (item.status === "undone") row.addClass("is-undone");
+        if (item.visibility === "私密") row.addClass("is-private");
+        if (item.status === "未完成") row.addClass("is-undone");
         const name = row.createSpan({ cls: "qf-wname" });
         name.innerHTML = highlightName(item.name, charPos && charPos.length ? charPos : null);
         this.flagDots(row, item);
@@ -3534,7 +4013,7 @@ class FinderPanel {
     flagDots(parent, item) {
         if (this.settings.showMetaFlags === false) return;
         if (!item.freshness) return;
-        if (item.freshness === "fresh" && this.settings.showFreshAll === false) return;
+        if (item.freshness === "可用" && this.settings.showFreshAll === false) return;
         const label = parent.createSpan({ cls: "qf-fresh" });
         label.dataset.fresh = item.freshness;
         label.setText(FRESH_LABEL[item.freshness]);
@@ -3830,7 +4309,7 @@ class FinderPanel {
      * mode = "fill"（补全，默认）| "update"（更新旧元数据）；补全只列有问题的篇，
      * 更新列范围内全部篇。范围内没笔记就弹一句；补全模式下没有体检问题也不复制。 */
     copyMetaFixPrompt(target, extra) {
-        const opts = Object.assign({ vaultRoot: this.vaultBasePath() }, extra || {});
+        const opts = Object.assign({ vaultRoot: this.vaultBasePath(), recheckDays: this.settings ? this.settings.recheckDays : 100 }, extra || {});
         const mode = opts.mode === "update" ? "update" : "fill";
         const res = buildMetaFixPrompt(this.index, target, opts);
         const isFilter = !!(target && (target.kind === "filter" || target.kind === "list"));
@@ -4553,6 +5032,257 @@ class ExportPathModal extends obsidian_1.Modal {
     }
 }
 
+/* ---------------- RAG 设置弹窗（4.8.0） ----------------
+ * 自定义索引哪些元数据字段 / 取值范围：
+ *   status / visibility / AI_freshness：不扫描 / 都看 / 只看某一个值
+ *   updated / AI_last_verified：不看 / 看（不限时间）/ 只看最近 N 天
+ *   AI_technical_depth：不看 / 都看 / 自定义 min~max
+ *   其余字段（token_count / AI_title / AI_tags / AI_freshness_note / 摘要 / 点评 / 问答）：不看 / 看
+ * 保存写 settings.ragSettings（normalize 后的完整对象）；「保存并更新索引」顺手按新设置增量更新索引。 */
+const RAG_FIELD_LABELS = {
+    status: "status · 完成状态",
+    visibility: "visibility · 可见性",
+    updated: "updated · 更新时间",
+    token_count: "token_count · 篇幅（token 数）",
+    AI_last_verified: "AI_last_verified · 复检时间",
+    AI_title: "AI_title · AI 标题",
+    AI_tags: "AI_tags · AI 标签",
+    AI_freshness: "AI_freshness · 时效",
+    AI_technical_depth: "AI_technical_depth · 技术深度",
+    AI_freshness_note: "AI_freshness_note · 时效说明",
+    AI_summary_short: "AI_summary_short · 短摘要",
+    AI_summary_long: "AI_summary_long · 长摘要",
+    AI_take: "AI_take · 点评",
+    AI_qa: "AI_qa · 面试问答",
+};
+
+class RagSettingsModal extends obsidian_1.Modal {
+    constructor(app, plugin, lib, onDone) {
+        super(app);
+        this.plugin = plugin;
+        this.lib = lib;
+        this.onDone = onDone;
+        this.rows = [];
+        this.topKInput = null;
+        this.state = null;
+        this.errEl = null;
+    }
+
+    modeLabel(key, mode) {
+        if (mode === "skip") return "不扫描";
+        if (mode === "all") return (key === "updated" || key === "AI_last_verified" || key === "AI_technical_depth") ? "都看（不限范围）" : "都看";
+        if (mode === "range") return key === "AI_technical_depth" ? "自定义范围" : "只看最近 N 天";
+        return "只看「" + mode + "」";
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-rag-set-modal");
+        contentEl.empty();
+        if (typeof contentEl.addClass === "function") contentEl.addClass("qf-rag-set");
+        contentEl.createEl("h3", { text: "RAG 设置" });
+        contentEl.createEl("p", {
+            cls: "qf-export-hint",
+            text: "选择哪些元数据字段参与检索、以及纳入索引的范围。设为「不扫描」的字段既不进元数据块、也不参与筛选；改动后要更新索引（只重算变了的块，未变的块直接复用向量）。",
+        });
+        const lib = this.lib;
+        this.state = lib.normalizeRagSettings((this.plugin && this.plugin.settings && this.plugin.settings.ragSettings) || undefined);
+        const wrap = contentEl.createDiv({ cls: "qf-rag-set-rows" });
+        for (const key of lib.FIELD_KEYS) {
+            const field = this.state.fields[key] || { mode: "all" };
+            const row = wrap.createDiv({ cls: "qf-rag-set-row" });
+            try { row.dataset.key = key; } catch (e) { }
+            row.createDiv({ cls: "qf-rag-set-label", text: RAG_FIELD_LABELS[key] || key });
+            const ctl = row.createDiv({ cls: "qf-rag-set-ctl" });
+            const sel = ctl.createEl("select", { cls: "qf-meta-input qf-rag-set-select" });
+            const allowed = lib.FIELD_MODES[key] || ["skip", "all"];
+            for (const mode of allowed) {
+                const op = sel.createEl("option", { text: this.modeLabel(key, mode), value: mode });
+                try { op.value = mode; } catch (e) { }
+            }
+            sel.value = allowed.indexOf(field.mode) >= 0 ? field.mode : "all";
+            const rec = { key, sel, row, extra: null, daysInput: null, minInput: null, maxInput: null };
+            sel.addEventListener("change", () => {
+                this.state.fields[key].mode = String(sel.value || "all");
+                this.syncExtra(rec);
+            });
+            if (key === "updated" || key === "AI_last_verified") {
+                const box = ctl.createDiv({ cls: "qf-rag-set-extra" });
+                box.createSpan({ text: "最近 " });
+                const di = box.createEl("input", { type: "number", cls: "qf-export-input qf-rag-num", attr: { min: "1", max: "3650", step: "1" } });
+                di.value = String(Math.max(1, Math.round(Number(field.days) || (key === "AI_last_verified" ? 100 : 90))));
+                box.createSpan({ text: " 天" });
+                di.addEventListener("input", () => {
+                    const n = Number(String(di.value).trim());
+                    if (isFinite(n) && n > 0) this.state.fields[key].days = Math.round(n);
+                });
+                rec.extra = box;
+                rec.daysInput = di;
+            } else if (key === "AI_technical_depth") {
+                const box = ctl.createDiv({ cls: "qf-rag-set-extra" });
+                box.createSpan({ text: "深度 " });
+                const lo = box.createEl("input", { type: "number", cls: "qf-export-input qf-rag-num", attr: { min: "0", max: "100", step: "1" } });
+                lo.value = String(field.min != null ? field.min : 0);
+                box.createSpan({ text: " ~ " });
+                const hi = box.createEl("input", { type: "number", cls: "qf-export-input qf-rag-num", attr: { min: "0", max: "100", step: "1" } });
+                hi.value = String(field.max != null ? field.max : 100);
+                lo.addEventListener("input", () => { const n = Number(String(lo.value).trim()); if (isFinite(n)) this.state.fields[key].min = n; });
+                hi.addEventListener("input", () => { const n = Number(String(hi.value).trim()); if (isFinite(n)) this.state.fields[key].max = n; });
+                rec.extra = box;
+                rec.minInput = lo;
+                rec.maxInput = hi;
+            }
+            this.rows.push(rec);
+            this.syncExtra(rec);
+        }
+        /* 返回篇数 topK */
+        const tkRow = wrap.createDiv({ cls: "qf-rag-set-row" });
+        try { tkRow.dataset.key = "topK"; } catch (e) { }
+        tkRow.createDiv({ cls: "qf-rag-set-label", text: "topK · 检索返回篇数" });
+        const tkCtl = tkRow.createDiv({ cls: "qf-rag-set-ctl" });
+        const tk = tkCtl.createEl("input", { type: "number", cls: "qf-export-input qf-rag-num", attr: { min: "1", max: "30", step: "1" } });
+        tk.value = String(Math.max(1, Math.round(Number(this.state.topK) || 8)));
+        this.topKInput = tk;
+
+        this.errEl = contentEl.createDiv({ cls: "qf-export-err" });
+        const bar = contentEl.createDiv({ cls: "qf-confirm-btns qf-rag-set-btns" });
+        const cancel = bar.createEl("button", { text: "取消" });
+        cancel.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.close(); });
+        const saveOnly = bar.createEl("button", { text: "保存" });
+        saveOnly.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.submit(false); });
+        const saveRebuild = bar.createEl("button", { cls: "mod-cta", text: "保存并更新索引" });
+        saveRebuild.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.submit(true); });
+        this.saveBtn = saveOnly;
+        this.saveRebuildBtn = saveRebuild;
+        this.cancelBtn = cancel;
+    }
+
+    syncExtra(rec) {
+        if (!rec || !rec.extra) return;
+        const show = rec.sel.value === "range";
+        try { rec.extra.style.display = show ? "" : "none"; } catch (e) { }
+    }
+
+    /* 把 DOM 里的值收进 state；返回错误文案（"" = 通过） */
+    collect() {
+        for (const rec of this.rows || []) {
+            const f = this.state && this.state.fields ? this.state.fields[rec.key] : null;
+            if (!f) continue;
+            f.mode = String((rec.sel && rec.sel.value) || f.mode);
+            if (rec.daysInput) {
+                const raw = String(rec.daysInput.value == null ? "" : rec.daysInput.value).trim();
+                const n = Number(raw);
+                if (!/^\d+$/.test(raw) || !isFinite(n) || n < 1 || n > 3650) {
+                    return "「" + (RAG_FIELD_LABELS[rec.key] || rec.key) + "」的天数要填 1~3650 的整数";
+                }
+                f.days = Math.round(n);
+            }
+            if (rec.minInput || rec.maxInput) {
+                const ar = String(rec.minInput && rec.minInput.value != null ? rec.minInput.value : "").trim();
+                const br = String(rec.maxInput && rec.maxInput.value != null ? rec.maxInput.value : "").trim();
+                const a = Number(ar), b = Number(br);
+                if (!ar || !br || !isFinite(a) || !isFinite(b) || a < 0 || b < 0 || a > 100 || b > 100) {
+                    return "技术深度范围要填 0~100 的数字";
+                }
+                if (a > b) return "技术深度范围：下限不能大于上限";
+                f.min = a; f.max = b;
+            }
+        }
+        if (this.topKInput) {
+            const raw = String(this.topKInput.value == null ? "" : this.topKInput.value).trim();
+            const n = Number(raw);
+            if (!/^\d+$/.test(raw) || !isFinite(n) || n < 1 || n > 30) return "返回篇数 topK 要填 1~30 的整数";
+            this.state.topK = Math.round(n);
+        }
+        return "";
+    }
+
+    async submit(rebuild) {
+        const err = this.collect();
+        if (err) { if (this.errEl) this.errEl.setText(err); return false; }
+        if (!this.plugin || !this.plugin.settings) return false;
+        const norm = this.lib.normalizeRagSettings(this.state);
+        this.plugin.settings.ragSettings = norm;
+        try { await this.plugin.saveSettings(); } catch (e) { console.warn("[files-diy] 保存 RAG 设置失败", e); }
+        if (typeof this.plugin.markRagDirty === "function") this.plugin.markRagDirty();
+        else this.plugin._ragDirty = true;
+        new obsidian_1.Notice(rebuild ? "RAG 设置已保存 · 开始更新索引" : "RAG 设置已保存");
+        if (typeof this.onDone === "function") { try { this.onDone({ rebuild: !!rebuild }); } catch (e) { } }
+        this.close();
+        return true;
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
+}
+
+/* 「复检 N 天未审查文章数据」的 N 编辑弹窗：默认 100，改完写进 settings 持久化 */
+class RecheckDaysModal extends obsidian_1.Modal {
+    constructor(app, plugin, onDone) {
+        super(app);
+        this.plugin = plugin;
+        this.onDone = onDone;
+        this.inputEl = null;
+        this.errEl = null;
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-recheck-modal");
+        contentEl.empty();
+        contentEl.createEl("h3", { text: "复检天数" });
+        contentEl.createEl("p", {
+            cls: "qf-export-hint",
+            text: "筛出「截止到今天，AI_last_verified 超过 N 天未复检（或从未复检）」的文章。默认 100，改过会一直保留，不会自己变回 100。",
+        });
+        const input = (this.inputEl = contentEl.createEl("input", {
+            type: "number", cls: "qf-export-input", attr: { min: "1", step: "1" },
+        }));
+        input.value = String(Math.max(1, Math.round(Number(this.plugin && this.plugin.settings && this.plugin.settings.recheckDays) || 100)));
+        input.addEventListener("keydown", (e) => {
+            if (e && e.key === "Enter") {
+                if (e.preventDefault) e.preventDefault();
+                void this.submit();
+            }
+        });
+        this.errEl = contentEl.createDiv({ cls: "qf-export-err" });
+        const bar = contentEl.createDiv({ cls: "qf-confirm-btns" });
+        const cancel = bar.createEl("button", { text: "取消" });
+        cancel.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+        });
+        const ok = bar.createEl("button", { cls: "mod-cta", text: "保存" });
+        ok.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            void this.submit();
+        });
+        if (typeof input.focus === "function") input.focus();
+    }
+
+    async submit() {
+        const raw = String(this.inputEl ? this.inputEl.value : "").trim();
+        const n = Number(raw);
+        if (!/^\d+$/.test(raw) || !Number.isInteger(n) || n < 1 || n > 3650) {
+            if (this.errEl) this.errEl.setText("请填 1~3650 的整数天数");
+            return;
+        }
+        if (this.plugin && this.plugin.settings) {
+            this.plugin.settings.recheckDays = n;
+            try { await this.plugin.saveSettings(); } catch (e) { console.warn("[files-diy] 保存复检天数失败", e); }
+            if (typeof this.plugin.refreshViews === "function") this.plugin.refreshViews();
+        }
+        new obsidian_1.Notice("复检天数已改为 " + n + " 天");
+        if (typeof this.onDone === "function") { try { this.onDone(n); } catch (e) { } }
+        this.close();
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
+}
+
 class DeleteConfirmModal extends obsidian_1.Modal {
     constructor(app, opts) {
         super(app);
@@ -4830,7 +5560,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("显示状态灯")
-            .setDesc("笔记名左侧的颜色点，只表示进度：绿 = done，红 = undone。公开性与时效走右侧的行尾标记。")
+            .setDesc("笔记名左侧的颜色点，只表示进度：绿 = 完成，红 = 未完成。公开性与时效走右侧的行尾标记。")
             .addToggle((t) => t
                 .setValue(this.plugin.settings.showStatusDot !== false)
                 .onChange(async (v) => {
@@ -4886,7 +5616,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("模板字段一览")
-            .setDesc("与面板筛选、格式校验用的是同一份键表；schema 2 里 AI_title / AI_tags 是数组、AI_qa 是 [{q,a}]、时间是 ISO 8601、时效是 fresh/partial/stale。")
+            .setDesc("与面板筛选、格式校验用的是同一份键表；schema 2 里 AI_title / AI_tags 是数组、AI_qa 是 [{q,a}]、时间是 ISO 8601、时效是 可用/部分可用/不可用（中文）。")
             .addTextArea((t) => {
                 t.setValue(NOTE_TEMPLATE_KEYS.join("\n").replace("{{timestamp}}", "(ISO 8601 时间戳)"));
                 t.inputEl.rows = 15;
@@ -4948,6 +5678,20 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     this.plugin.refreshViews();
                 }));
 
+        new obsidian_1.Setting(containerEl)
+            .setName("复检天数 N")
+            .setDesc("「复检 N 天未审查文章数据」按钮的天数阈值（默认 100）。按钮上双击也能改，改过后持久保存。")
+            .addText((t) => t
+                .setPlaceholder("100")
+                .setValue(String(Math.max(1, Math.round(Number(this.plugin.settings.recheckDays) || 100))))
+                .onChange(async (v) => {
+                    const n = Number(String(v).trim());
+                    if (!/^\d+$/.test(String(v).trim()) || !Number.isInteger(n) || n < 1 || n > 3650) return;
+                    this.plugin.settings.recheckDays = n;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+
         containerEl.createEl("h4", { text: "第二行补充信息" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "勾选后笔记行变成两行：第一行只有名字 + 时效，第二行放这些内容，不点进去也能知道这篇在讲什么。" +
@@ -5003,7 +5747,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         new obsidian_1.Setting(containerEl)
             .setName("未完成笔记加权")
-            .setDesc("搜索时把 status: undone 的笔记略微提前，并在空输入时不额外显示。")
+            .setDesc("搜索时把 status: 未完成 的笔记略微提前，并在空输入时不额外显示。")
             .addToggle((t) => t
                 .setValue(!!this.plugin.settings.markUndone)
                 .onChange(async (v) => {
@@ -5011,9 +5755,39 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     await this.plugin.saveSettings();
                 }));
 
+        containerEl.createEl("h4", { text: "RAG 本地检索（离线）" });
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "左侧栏最上面那条是 RAG / AI 检索条：RAG 按钮跑本地离线混合检索（正文按 ## 结构切块 + 元数据块 → BM25 + ONNX 向量 → RRF 融合），" +
+            "结果直接替换下面的目录树；设为「不扫描」的字段既不参与筛选、也不进元数据块。" +
+            "模型（bge-small-zh-v1.5 量化 ONNX）、ONNX 运行时和索引都在库根下的 00-rag/ 目录里，不联网。"
+        );
+        new obsidian_1.Setting(containerEl)
+            .setName("索引哪些元数据（字段与范围）")
+            .setDesc("打开 RAG 设置弹窗，逐项选择 status / visibility / AI_freshness 扫描哪些值、updated / AI_last_verified 的时间范围、AI_technical_depth 的深度范围，其余字段看 / 不看，以及返回篇数 topK。")
+            .addButton((b) => b.setButtonText("打开 RAG 设置").onClick(() => this.plugin.openRagSettings()));
+        new obsidian_1.Setting(containerEl)
+            .setName("建立 / 更新 RAG 索引")
+            .setDesc("按当前 RAG 设置把白名单内的文章增量更新一遍：没变的文章 / 文本块直接复用旧向量，只算新增或改过的块。首次全库建索引需要几分钟（有进度提示）。")
+            .addButton((b) => b.setButtonText("更新索引").onClick(() => this.plugin.ragRebuildFromCommand().catch((e) => new obsidian_1.Notice("RAG 索引失败：" + ((e && e.message) || e)))));
+        new obsidian_1.Setting(containerEl)
+            .setName("RAG 目录（相对库根）")
+            .setDesc("模型 / ONNX 运行时 / 索引所在的目录，默认 00-rag（不在白名单里，不会被当成文章）。")
+            .addText((t) => t
+                .setPlaceholder("00-rag")
+                .setValue(String(this.plugin.settings.ragBaseDir || "00-rag"))
+                .onChange(async (v) => {
+                    const s = String(v == null ? "" : v).trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+                    this.plugin.settings.ragBaseDir = s || "00-rag";
+                    this.plugin._ragEngine = null;
+                    this.plugin._ragEngineLib = null;
+                    await this.plugin.saveSettings();
+                    this.plugin.markRagDirty();
+                    this.plugin.refreshViews();
+                }));
+
         containerEl.createEl("h4", { text: "查询语法" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "空格分隔 = AND；如 fxdl（拼音首字母）、反向代理（字面）、/网络（目录）、#homelab（标签）、@undone（状态）、@缺元（AI 元数据缺项）。"
+            "空格分隔 = AND；如 fxdl（拼音首字母）、反向代理（字面）、/网络（目录）、#homelab（标签）、@未完成（状态）、@缺元（AI 元数据缺项）。"
         );
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
             "条件不会切到另一个「结果列表页」，而是在目录树上剪枝：没命中的目录整段收起来，命中的笔记还在原来的分类下面，目录右侧给出「命中/总数」。"
@@ -5030,8 +5804,8 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 const META_CARD_SETTING = "metaCardInNote";
 
 const META_EDIT_FIELDS = [
-    { key: "status", kind: "select", options: [{ value: "undone", label: "未完成" }, { value: "done", label: "完成" }] },
-    { key: "visibility", kind: "select", options: [{ value: "unopen", label: "私密" }, { value: "open", label: "公开" }] },
+    { key: "status", kind: "select", options: [{ value: "未完成", label: "未完成" }, { value: "完成", label: "完成" }] },
+    { key: "visibility", kind: "select", options: [{ value: "私密", label: "私密" }, { value: "开放", label: "开放" }] },
     { key: "updated", kind: "text", hint: "ISO 8601" },
     { key: "token_count", kind: "number" },
     { key: "AI_last_verified", kind: "text", hint: "ISO 8601" },
@@ -5040,9 +5814,9 @@ const META_EDIT_FIELDS = [
     {
         key: "AI_freshness", kind: "select", options: [
             { value: "", label: "—" },
-            { value: "fresh", label: "可用" },
-            { value: "partial", label: "部分可用" },
-            { value: "stale", label: "不可用" },
+            { value: "可用", label: "可用" },
+            { value: "部分可用", label: "部分可用" },
+            { value: "不可用", label: "不可用" },
         ],
     },
     { key: "AI_technical_depth", kind: "number" },
@@ -5073,6 +5847,8 @@ function metaEditRaw(meta) {
         else if (f.key === "AI_qa") out[f.key] = qaPairs(v).map((p) => "问：" + p.q + "\n答：" + p.a).join("\n\n");
         else if (f.key === "AI_take") out[f.key] = takeText(v);
         else if (f.key === "AI_freshness") out[f.key] = normalizeFreshness(v);
+        else if (f.key === "status") out[f.key] = normalizeStatus(v) || (v == null ? "" : String(v));
+        else if (f.key === "visibility") out[f.key] = normalizeVisibility(v) || (v == null ? "" : String(v));
         else out[f.key] = v == null ? "" : String(v);
     }
     return out;
@@ -5106,6 +5882,9 @@ function metaFromEditRaw(meta, raw) {
             const pairs = parseQaText(rawStr(k), false).map((p) => ({ q: p.q, a: p.a }));
             next[k] = pairs.length ? pairs : null;
         } else if (k === "AI_take") next[k] = takeText(rawStr(k)) || null;
+        else if (k === "status") { const t = val(k); next[k] = t === "" ? null : (normalizeStatus(t) || t); }
+        else if (k === "visibility") { const t = val(k); next[k] = t === "" ? null : (normalizeVisibility(t) || t); }
+        else if (k === "AI_freshness") { const t = val(k); next[k] = t === "" ? null : (normalizeFreshness(t) || t); }
         else if (k === "token_count") {
             const t = val(k);
             next[k] = t === "" ? 0 : (/^\d+$/.test(t) ? Number(t) : t);
@@ -5152,8 +5931,8 @@ function metaCardView(meta) {
     const tags = tagItems(m.AI_tags);
     const pairs = qaPairs(m.AI_qa);
     return {
-        status: String(m.status || "").trim().toLowerCase(),
-        visibility: String(m.visibility || "").trim().toLowerCase(),
+        status: normalizeStatus(m.status) || String(m.status || "").trim(),
+        visibility: normalizeVisibility(m.visibility) || String(m.visibility || "").trim(),
         freshness: normalizeFreshness(m.AI_freshness),
         depth: m.AI_technical_depth == null || m.AI_technical_depth === "" ? null : numOf(m.AI_technical_depth),
         tokens: numOf(m.token_count),
@@ -5317,8 +6096,8 @@ class NoteMetaCard {
             if (attr) b.setAttr("data-state", attr);
             return b;
         };
-        badge(vm.status === "done" ? "完成" : vm.status === "undone" ? "未完成" : "状态未设", vm.status || "none");
-        badge(vm.visibility === "open" ? "公开" : vm.visibility === "unopen" ? "私密" : "可见性未设", vm.visibility || "none");
+        badge(vm.status === "完成" ? "完成" : vm.status === "未完成" ? "未完成" : "状态未设", vm.status || "none");
+        badge(vm.visibility === "开放" ? "开放" : vm.visibility === "私密" ? "私密" : "可见性未设", vm.visibility || "none");
         if (vm.freshness) badge(FRESH_LABEL[vm.freshness] || String(vm.freshness), "fresh-" + vm.freshness);
         if (vm.depth != null) badge("深度 " + vm.depth);
         if (vm.tokens != null) badge("token " + vm.tokens);
@@ -5484,6 +6263,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         /* 右侧栏元数据面板（4.2.0）：只同步面板视图；_metaCardTimer 做刷新防抖 */
         this._metaTargetPath = "";
         this._metaCardTimer = 0;
+        /* RAG 运行时（4.8.0）：引擎懒加载；_ragDirty = 文章/元数据变过，下次检索前先增量更新 */
+        this._ragDirty = false;
+        this._ragEngine = null;
+        this._ragEngineLib = null;
+        this._ragThreads = 0;
+        this._ragBuild = null;
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
         this.registerView(META_VIEW_TYPE, (leaf) => new MetaPanelView(leaf, this));
@@ -5539,6 +6324,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             name: "Token 统计：重算白名单内全部笔记的 token_count",
             callback: () => this.recountAllTokens(),
         });
+        /* RAG 本地检索（4.8.0）：建索引 / 增量更新，跑在本地 ONNX 上，不联网 */
+        this.addCommand({
+            id: "rag-rebuild",
+            name: "RAG：建立 / 更新本地检索索引（ONNX，离线）",
+            callback: () => { void this.ragRebuildFromCommand().catch((e) => console.warn("[files-diy] RAG 索引失败", e)); },
+        });
 
         // 侧栏图标：默认关（用户明确不要，只留左侧面板 tab）
         if (this.settings.ribbonIcon) {
@@ -5549,6 +6340,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         // 文件 / 元数据变化 -> 防抖刷新面板
         const dirty = () => {
             this.index.markDirty();
+            this._ragDirty = true;
             this.scheduleRefresh();
         };
         this.registerEvent(this.app.vault.on("create", dirty));
@@ -5674,9 +6466,211 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
         this.metaStore = map;
         this.metaLoaded = true;
+        this._ragDirty = true;               // 元数据换了：下次 RAG 检索前做一次增量更新
         if (this.index) { this.index.markDirty(); this.refreshViews(); }
         this.refreshNoteMetaCards();
         return map.size;
+    }
+
+    /* ---------- RAG（本地离线混合检索，4.8.0） ----------
+     * 模型 / 运行时 / 索引都在库根下 ragBaseDir（默认 00-rag，不在白名单里）。
+     * 引擎本体在 lib/rag.js：正文按 ## 结构切块 + 元数据块（按设置 skip 字段），
+     * 向量走 ONNX（bge-small-zh-v1.5 量化，CLS pooling + L2），与 BM25 做 RRF 融合。
+     * 索引 00-rag/index/{manifest.json, chunks.json, vectors.f32}，按文章 hash 增量复用。 */
+
+    async ragLib() {
+        return await ensureRagLib(this.app, (this.manifest && this.manifest.dir) || "");
+    }
+
+    /* 库根下 RAG 目录的绝对路径（模型 / 运行时 / 索引都在这）；拿不到库根（移动端）返回 "" */
+    ragDirAbs() {
+        let root = "";
+        try {
+            const adapter = this.app && this.app.vault && this.app.vault.adapter;
+            if (adapter) {
+                if (typeof adapter.getBasePath === "function") root = adapter.getBasePath();
+                else if (typeof adapter.basePath === "string") root = adapter.basePath;
+            }
+        } catch (e) { root = ""; }
+        root = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+        if (!root) return "";
+        const sub = String(this.settings.ragBaseDir || "00-rag").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        return root + (sub ? "/" + sub : "");
+    }
+
+    markRagDirty() { this._ragDirty = true; }
+
+    ragThreadsGuess() {
+        if (this._ragThreads && this._ragThreads > 0) return this._ragThreads;
+        try {
+            const cores = (typeof navigator !== "undefined" && Number(navigator.hardwareConcurrency)) || 1;
+            return cores >= 4 ? 4 : 1;       // 实测 4 线程接近线性加速；6+ 在 6 核机器上反而回退
+        } catch (e) { return 1; }
+    }
+
+    /* 打开（或复用）引擎。多线程先做一次连通性探测（30s 超时），不可用就退回单线程。 */
+    async openRagEngine(opts) {
+        const o = opts || {};
+        const lib = o.lib || await this.ragLib();
+        if (!lib) throw new Error("lib/rag.js 加载失败，RAG 不可用");
+        const baseDir = String(o.baseDir || this.ragDirAbs() || "").replace(/\\/g, "/").replace(/\/+$/, "");
+        if (!baseDir) throw new Error("RAG 需要本地库目录（读不到库根绝对路径）");
+        if (o.indexDir) {
+            return new lib.RagEngine({
+                baseDir, indexDir: o.indexDir,
+                threads: Math.max(1, Number(o.threads) || this.ragThreadsGuess()),
+            });
+        }
+        if (this._ragEngine && this._ragEngine.baseDir === baseDir && this._ragEngineLib === lib) return this._ragEngine;
+        let threads = Math.max(1, Math.min(8, Math.round(Number(o.threads) || this.ragThreadsGuess())));
+        const mk = (t) => new lib.RagEngine({ baseDir, threads: t });
+        let engine = mk(threads);
+        if (threads > 1) {
+            let timer = 0;
+            const arm = (ms) => new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("超时")), ms); });
+            try {
+                const model = await Promise.race([engine.ensureModel(), arm(30000)]);
+                if (timer) { clearTimeout(timer); timer = 0; }
+                await Promise.race([model.embedOne("连通性测试"), arm(30000)]);
+                if (timer) { clearTimeout(timer); timer = 0; }
+            } catch (e) {
+                if (timer) clearTimeout(timer);
+                console.warn("[files-diy] RAG 多线程推理不可用，退回单线程：", (e && e.message) || e);
+                threads = 1;
+                engine = mk(1);
+            }
+        }
+        this._ragThreads = threads;
+        this._ragEngine = engine;
+        this._ragEngineLib = lib;
+        return engine;
+    }
+
+    /* 读白名单内全部 md 正文 + metadata.json（给 RAG 构建/增量更新用）；32 个一批并发 */
+    async collectRagArticles() {
+        const vault = this.app && this.app.vault;
+        const files = (vault && typeof vault.getMarkdownFiles === "function" ? vault.getMarkdownFiles() : [])
+            .filter((f) => this.isManaged(f));
+        const out = [];
+        for (let s = 0; s < files.length; s += 32) {
+            const part = files.slice(s, s + 32);
+            const bodies = await Promise.all(part.map(async (f) => {
+                try { const t = await vault.read(f); return String(t == null ? "" : t); } catch (e) { return null; }
+            }));
+            for (let i = 0; i < part.length; i++) {
+                if (bodies[i] == null) continue;
+                const fp = part[i].path;
+                out.push({
+                    rel: fp,
+                    name: part[i].basename || String(fp).split("/").pop().replace(/\.md$/i, ""),
+                    body: bodies[i],
+                    meta: this.metaOf(fp) || {},
+                });
+            }
+        }
+        return out;
+    }
+
+    /* 构建 / 增量更新索引（同步 ONNX 向量）。opts: { force, onProgress, articles, settings, baseDir, indexDir, threads, batchSize, now } */
+    async buildRagIndex(opts) {
+        const o = opts || {};
+        const lib = o.lib || await this.ragLib();
+        if (!lib) throw new Error("lib/rag.js 加载失败");
+        if (!this.metaLoaded) { try { await this.metaReady; } catch (e) { } }
+        const engine = await this.openRagEngine({ lib, baseDir: o.baseDir, indexDir: o.indexDir, threads: o.threads });
+        const articles = o.articles || await this.collectRagArticles();
+        const settings = o.settings !== undefined ? o.settings : (this.settings.ragSettings || undefined);
+        const startedAt = Date.now();
+        const report = (done, total, phase, info) => {
+            this._ragBuild = { running: true, phase, done, total, info: info || {}, startedAt };
+            if (typeof o.onProgress === "function") { try { o.onProgress(done, total, phase, info); } catch (e) { } }
+        };
+        report(0, 0, "prepare");
+        try {
+            const res = await engine.build(articles, settings, {
+                force: !!o.force,
+                batchSize: Number(o.batchSize) || 8,
+                onProgress: report,
+                now: o.now,
+            });
+            this._ragDirty = false;
+            this._ragBuild = { running: false, phase: "done", done: res.embedded, total: res.embedded, stats: res, startedAt, finishedAt: Date.now() };
+            if (typeof o.onDone === "function") { try { o.onDone(res); } catch (e) { } }
+            return res;
+        } catch (e) {
+            this._ragBuild = { running: false, phase: "error", error: String((e && e.message) || e), startedAt, finishedAt: Date.now() };
+            throw e;
+        }
+    }
+
+    /* 检索：没有索引抛 code=NO_INDEX（面板据此显示「建立索引」）；索引不是最新就先增量更新 */
+    async ragSearch(query, opts) {
+        const q = String(query == null ? "" : query).trim();
+        if (!q) return { query: "", results: [], stale: false };
+        const o = opts || {};
+        const lib = o.lib || await this.ragLib();
+        if (!lib) throw new Error("lib/rag.js 加载失败");
+        const probe = new lib.RagEngine({
+            baseDir: String(o.baseDir || this.ragDirAbs() || "").replace(/\\/g, "/").replace(/\/+$/, ""),
+            indexDir: o.indexDir,
+            threads: Math.max(1, Number(o.threads) || 1),
+        });
+        if (!probe.hasIndex()) {
+            const err = new Error("RAG 索引还没有建立");
+            err.code = "NO_INDEX";
+            throw err;
+        }
+        const engine = await this.openRagEngine(o);
+        if (!engine.index) engine.loadIndex();
+        if (this._ragDirty && o.sync !== false) {
+            try {
+                await this.buildRagIndex({ onProgress: o.onProgress });
+            } catch (e) {
+                console.warn("[files-diy] RAG 增量更新失败，沿用旧索引：", (e && e.message) || e);
+            }
+            if (!engine.index) engine.loadIndex();
+        }
+        return await engine.search(q, this.settings.ragSettings || undefined, o);
+    }
+
+    /* 命令面板：重建/更新 RAG 索引（带进度 Notice） */
+    async ragRebuildFromCommand() {
+        const notice = new obsidian_1.Notice("RAG 索引：准备中…", 0);
+        const say = (t) => { try { if (notice && typeof notice.setMessage === "function") notice.setMessage(t); else if (notice) notice.msg = t; } catch (e) { } };
+        try {
+            const res = await this.buildRagIndex({
+                force: false,
+                onProgress: (done, total, phase) => {
+                    if (phase === "embed" && total > 0) say("RAG 索引：向量化 " + done + " / " + total);
+                    else if (phase === "prepare") say("RAG 索引：读取文章…");
+                },
+            });
+            say("RAG 索引就绪：" + res.notes + " 篇 / " + res.chunks + " 块（新算 " + res.embedded + "，复用 " + res.reusedChunks + "）");
+            if (notice && typeof notice.hide === "function") setTimeout(() => { try { notice.hide(); } catch (e) { } }, 4000);
+            return res;
+        } catch (e) {
+            say("RAG 索引失败：" + ((e && e.message) || e));
+            throw e;
+        }
+    }
+
+    /* 打开 RAG 设置弹窗：面板开着就借面板的（保存后能顺手刷新结果区），否则直接弹 */
+    async openRagSettings() {
+        try {
+            const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE) || [];
+            for (const l of leaves) {
+                const p = l && l.view && l.view.panel;
+                if (p && typeof p.openRagSettings === "function") return p.openRagSettings();
+            }
+        } catch (e) { }
+        const lib = await this.ragLib();
+        if (!lib) { new obsidian_1.Notice("lib/rag.js 加载失败，无法打开 RAG 设置"); return null; }
+        const modal = new RagSettingsModal(this.app, this, lib, (saved) => {
+            this.refreshViews();
+            if (saved && saved.rebuild) { void this.ragRebuildFromCommand().catch(() => { }); }
+        });
+        modal.open();
+        return modal;
     }
 
     /* ---------- 右侧栏元数据面板（4.2.0） ---------- */
@@ -5762,6 +6756,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         if (!this.metaStore) this.metaStore = new Map();
         this.metaStore.set(file.path, clean);
         this.metaLoaded = true;
+        this._ragDirty = true;
         if (this.index) this.index.markDirty();
         this.refreshViews();
         this.refreshNoteMetaCards();
@@ -5969,6 +6964,10 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         delete loaded.rootFolder;
         /* 浏览记录：老库没有这个键；data.json 里被手改坏了就当空表，别让它把面板带崩 */
         if (!Array.isArray(loaded.recentNotes)) loaded.recentNotes = [];
+        /* RAG：目录名给个默认；ragSettings 只在「RAG 设置」里改过后才是对象，其余情况走默认值 */
+        if (!loaded.ragBaseDir || typeof loaded.ragBaseDir !== "string") loaded.ragBaseDir = "00-rag";
+        if (!loaded.ragSettings || typeof loaded.ragSettings !== "object") loaded.ragSettings = null;
+        if (typeof loaded.aiEnabled !== "boolean") loaded.aiEnabled = false;
         this.settings = loaded;
     }
 
@@ -5983,7 +6982,18 @@ module.exports.FinderPanel = FinderPanel;
 module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.openNoteFile = openNoteFile;
 module.exports.normalizeFreshness = normalizeFreshness;
+module.exports.normalizeStatus = normalizeStatus;
+module.exports.normalizeVisibility = normalizeVisibility;
 module.exports.FRESH_LABEL = FRESH_LABEL;
+module.exports.DONE_KEYS = DONE_KEYS;
+module.exports.VIS_KEYS = VIS_KEYS;
+module.exports.recheckLabel = recheckLabel;
+module.exports.RecheckDaysModal = RecheckDaysModal;
+/* RAG（4.8.0）：设置弹窗 / 库加载器 */
+module.exports.RagSettingsModal = RagSettingsModal;
+module.exports.RAG_FIELD_LABELS = RAG_FIELD_LABELS;
+module.exports.ensureRagLib = ensureRagLib;
+module.exports.ragLibSync = ragLibSync;
 module.exports.PRESETS = PRESETS;
 module.exports.PRESET_GROUPS = PRESET_GROUPS;
 module.exports.RECENT_MAX = RECENT_MAX;

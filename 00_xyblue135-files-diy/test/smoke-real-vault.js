@@ -78,7 +78,7 @@ function ok(name, cond, detail) {
     const index = plugin.index;
     index.build();
     const items = index.items;
-    ok("索引篇数 = 771（12-11 复测：768 + 之后又写了 3 篇）", items.length === 771, "实际 " + items.length);
+    ok("索引篇数 = 754（12-25 快照）", items.length === 754, "实际 " + items.length);
 
     /* 3. 用 JS 侧格式规则复算，和 pyyaml 体检对账（schema 2：2026-12-22 迁移后） */
     const sum = { missing: 0, empty: 0, fail: 0, warn: 0 };
@@ -94,8 +94,8 @@ function ok(name, cond, detail) {
      * 数字变了说明你（或 AI 插件）往里写/删了笔记，先跑一遍体检确认不是插件写坏，
      * 再把这里的数改成新值 —— 不要为了让它绿而去改插件。 */
     ok("缺键 missing = 0（schema 2 迁移已补齐）", sum.missing === 0, "missing=" + sum.missing);
-    ok("空值 empty = 205（快照，库里可选字段留 null 的真实遗留）", sum.empty === 205, "empty=" + sum.empty);
-    ok("超长 warn = 25", sum.warn === 25, "warn=" + sum.warn);
+    ok("空值 empty = 10（快照：仅 1 篇空白文章 10 个 AI_ 字段全空）", sum.empty === 10, "empty=" + sum.empty);
+    ok("超长 warn = 21", sum.warn === 21, "warn=" + sum.warn);
     ok("每篇都带 format 字段", items.every((i) => i.format), "");
 
     /* 3b. schema 2 结构快照 */
@@ -137,24 +137,24 @@ function ok(name, cond, detail) {
         if (typeof m.token_count !== "number" || m.token_count < 0) shapeBad++;
     }
     ok("AI_title / AI_tags / AI_qa 全是数组结构，AI_take 无旧前缀，标签无空白无 #",
-        shapeBad === 0 && cntShape.title === 749 && cntShape.tags === 750 &&
-        cntShape.qa === 749 && cntShape.take === 749 && cntShape.verified === 754,
+        shapeBad === 0 && cntShape.title === 753 && cntShape.tags === 753 &&
+        cntShape.qa === 753 && cntShape.take === 753 && cntShape.verified === 753,
         JSON.stringify(cntShape) + " shapeBad=" + shapeBad);
-    const freshCount = { fresh: 0, partial: 0, stale: 0 };
+    const freshCount = { "可用": 0, "部分可用": 0, "不可用": 0 };
     let freshBad = 0;
     for (const m of metas) {
         if (m.AI_freshness == null) continue;
         if (Object.prototype.hasOwnProperty.call(freshCount, m.AI_freshness)) freshCount[m.AI_freshness]++;
         else freshBad++;
     }
-    ok("AI_freshness 全部是 fresh / partial / stale 枚举（fresh 649 / partial 113）",
-        freshBad === 0 && freshCount.fresh === 649 && freshCount.partial === 113 && freshCount.stale === 0,
+    ok("AI_freshness 全部是 可用 / 部分可用 / 不可用 中文枚举（可用 641 / 部分可用 112）",
+        freshBad === 0 && freshCount["可用"] === 641 && freshCount["部分可用"] === 112 && freshCount["不可用"] === 0,
         JSON.stringify(freshCount) + " bad=" + freshBad);
 
     /* 4. 面板筛选：@缺键 / @格式 应与上面数字自洽 */
     const nokey = index.search("@缺键").length;
     const bad = index.search("@格式").length;
-    ok("@缺键 篇数 = 29（快照：空值字段涉及的篇数）", nokey === 29, "实际 " + nokey);
+    ok("@缺键 篇数 = 1（快照：那篇空白文章 10 个 AI_ 字段全空）", nokey === 1, "实际 " + nokey);
     ok("@格式 筛出 0 篇", bad === 0, "实际 " + bad);
 
     /* 未知键：真库曾有 visibilit / source / triage；schema 2 迁移后已清零（未知键的筛选与报告
@@ -164,10 +164,10 @@ function ok(name, cond, detail) {
     /* 结构体检：库里约定每篇都是「名字/名字.md」。 */
     const split = index.search("@异名").length;
     const same = index.search("@同名").length;
-    ok("@异名 0 / @同名 771", split === 0 && same === 771 && split + same === items.length, split + " / " + same);
+    ok("@异名 0 / @同名 754", split === 0 && same === 754 && split + same === items.length, split + " / " + same);
 
     /* 空文件夹：树由笔记长出来，空目录必须另外从 getAllLoadedFiles 补进来。
-     * 真库当前 7 个空目录，一律要能看见；但 total 必须是 0（一个笔记都不算），且任何一个都不能是 files。 */
+     * 真库当前 6 个空目录，一律要能看见；但 total 必须是 0（一个笔记都不算），且任何一个都不能是 files。 */
     const tree = index.tree();
     const blanks = [];
     (function walk(n) {
@@ -177,7 +177,7 @@ function ok(name, cond, detail) {
             walk(k);
         }
     })(tree);
-    ok("空文件夹露出 = 7 个", blanks.length === 7,
+    ok("空文件夹露出 = 6 个", blanks.length === 6,
         "实际 " + blanks.length + (blanks.length ? "：" + blanks.map((b) => b.name).join(" / ") : ""));
     ok("空文件夹 total = 0（不冒充笔记）", blanks.every((b) => b.total === 0),
         blanks.filter((b) => b.total).map((b) => b.name + "=" + b.total).join(",") || "全是 0");

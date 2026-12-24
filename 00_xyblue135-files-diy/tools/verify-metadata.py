@@ -32,9 +32,9 @@ KEYS = [
     "AI_technical_depth", "AI_freshness_note",
     "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
 ]
-STATUS = {"done", "undone"}
-VIS = {"open", "unopen"}
-FRESH = {"fresh", "partial", "stale"}
+STATUS = {"完成", "未完成"}
+VIS = {"开放", "私密"}
+FRESH = {"可用", "部分可用", "不可用"}
 TAKE_PREFIX = "【AI锐评 仅供参考 可能出错】"
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\+08:00|Z)$")
 LAMP = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
@@ -76,9 +76,9 @@ def check_schema(meta):
 
     # 工作流键
     if "status" in meta and meta["status"] not in STATUS:
-        err("status", "只能是 done / undone，实际 %r" % (meta["status"],))
+        err("status", "只能是 完成 / 未完成，实际 %r" % (meta["status"],))
     if "visibility" in meta and meta["visibility"] not in VIS:
-        err("visibility", "只能是 open / unopen，实际 %r" % (meta["visibility"],))
+        err("visibility", "只能是 开放 / 私密，实际 %r" % (meta["visibility"],))
     if "updated" in meta and not is_iso(meta["updated"]):
         err("updated", "要 ISO 8601（毫秒 + 时区），实际 %r" % (meta["updated"],))
     if "token_count" in meta and not (is_int(meta["token_count"]) and meta["token_count"] >= 0):
@@ -90,7 +90,7 @@ def check_schema(meta):
     if "AI_freshness" in meta:
         f = meta["AI_freshness"]
         if f is not None and f not in FRESH:
-            err("AI_freshness", "只能是 fresh / partial / stale / null，实际 %r" % (f,))
+            err("AI_freshness", "只能是 可用 / 部分可用 / 不可用 / null，实际 %r" % (f,))
     if "AI_last_verified" in meta:
         v = meta["AI_last_verified"]
         if v is not None and not is_iso(v):
