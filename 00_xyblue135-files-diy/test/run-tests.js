@@ -3414,14 +3414,15 @@ function textOf(el) {
         ok("「保存并更新索引」：回调带 rebuild=true，照常落盘 + 标记 dirty",
             mDone && mDone.rebuild === true && mSaved === 2 && mDirty === 2 && !!mSettings.ragSettings, JSON.stringify(mDone));
 
-        /* ---- 23.6 面板顶栏 UI（RAG / AI / 设置）+ 结果区替换目录树 ---- */
-        let fSaved = 0, fBuilt = 0;
+        /* ---- 23.6 左侧栏两个标签页：整理页（干净目录树）+ AI · RAG 页（检索条 + 结果区） ---- */
+        let fSaved = 0, fBuilt = 0, fAiView = 0;
         const fSettings = { aiEnabled: false, ragSettings: null, whitelist: [ROOT], expandedDirs: [], recentNotes: [], recheckDays: 100, showFreshAll: true };
         const fakePlugin = {
             app, index, manifest: { dir: "plugins/00_xyblue135-files-diy" },
             settings: fSettings,
             saveSettings: async () => { fSaved++; },
             recordRecent: () => { },
+            activateAiView: async () => { fAiView++; return null; },
             ragSearch: async (q) => ({
                 query: q, stale: false,
                 results: [{
@@ -3435,9 +3436,26 @@ function textOf(el) {
                 return { notes: 1, chunks: 2, embedded: 2, reusedChunks: 0, reusedNotes: 0, skippedNotes: 0 };
             },
         };
-        const panel = new P.FinderPanel({ app, plugin: fakePlugin, containerEl: harness.makeEl(), compact: true });
+
+        /* 整理页：不再有 RAG 条，搜索框右侧一个 ✨ 入口按钮切到 AI 标签页 */
+        const treePanel = new P.FinderPanel({ app, plugin: fakePlugin, containerEl: harness.makeEl(), compact: true });
+        treePanel.mount();
+        const treeHead = treePanel.input.parent;
+        ok("整理页：搜索框独占第一行（没有 RAG 条 / 输入框），右侧多一个 ✨ 入口按钮",
+            !treePanel.ragInput && !treePanel.ragMode &&
+            treePanel.containerEl.children[0] === treeHead && treeHead.hasClass("qf-head") &&
+            !!treePanel.aiOpenBtn && treePanel.aiOpenBtn.parent === treeHead && treePanel.aiOpenBtn.hasClass("qf-head-ai") &&
+            treeHead.children.indexOf(treePanel.input) === 0 &&
+            treeHead.children.indexOf(treePanel.aiOpenBtn) > treeHead.children.indexOf(treePanel.input) &&
+            treePanel.rows.length > 0, treeHead.children.map((c) => c.tag + "." + [...(c._cls || [])].join(".")).join(" | "));
+        treePanel.aiOpenBtn.dispatch("click");
+        ok("整理页 ✨ 按钮：调插件 activateAiView 切到 AI · RAG 标签页", fAiView === 1, "called=" + fAiView);
+        treePanel.destroy();
+
+        /* AI · RAG 页：独立面板（RagPanel），结果常驻本页，不碰目录树 */
+        const panel = new P.RagPanel({ app, plugin: fakePlugin, containerEl: harness.makeEl(), compact: true });
         panel.mount();
-        ok("顶栏：最上面独立一行（qf-ragbar），输入条与搜索框同格式（qf-input），RAG / AI / 设置三按钮并排在右",
+        ok("AI 页顶栏：第一行 qf-ragbar（输入条 qf-input + RAG / AI / 设置三按钮并排在右）",
             !!panel.ragInput && panel.ragInput.hasClass("qf-input") &&
             panel.ragInput.parent.hasClass("qf-ragbar") && panel.ragInput.parent.hasClass("qf-head") &&
             panel.containerEl.children[0] === panel.ragInput.parent &&
@@ -3447,48 +3465,48 @@ function textOf(el) {
             panel.ragInput.parent.children.indexOf(panel.aiBtn) > panel.ragInput.parent.children.indexOf(panel.ragBtn) &&
             panel.ragInput.parent.children.indexOf(panel.ragSetBtn) > panel.ragInput.parent.children.indexOf(panel.aiBtn),
             panel.ragInput.parent.children.map((c) => c.tag + "." + [...(c._cls || [])].join(".")).join(" | "));
-        ok("顶栏：AI / RAG 条与下面的目录搜索框是分开的两行（不在同一个 .qf-head 里）",
-            panel.ragInput.parent !== panel.input.parent &&
-            panel.containerEl.children.indexOf(panel.ragInput.parent) < panel.containerEl.children.indexOf(panel.input.parent), "");
+        ok("AI 页：第二块就是结果区 .qf-body.qf-rag-body；初始引导态（不搜也有说明）",
+            panel.containerEl.children[1] === panel.body && panel.body.hasClass("qf-rag-body") &&
+            panel.ragState === "idle" && textOf(panel.body).indexOf("输入一句自然语言问题") >= 0 &&
+            textOf(panel.body).indexOf("RAG 本地检索") >= 0, textOf(panel.body).slice(0, 100));
         panel.aiBtn.dispatch("click");
         ok("AI 按钮：点一下开启（settings.aiEnabled=true、按钮点亮、saveSettings）",
             fSettings.aiEnabled === true && panel.aiBtn.hasClass("is-on") && fSaved === 1, "saved=" + fSaved);
         panel.aiBtn.dispatch("click");
         ok("AI 按钮：再点关闭（状态落盘、取消点亮）", fSettings.aiEnabled === false && !panel.aiBtn.hasClass("is-on") && fSaved === 2, "");
-        ok("RAG 按钮初始未点亮、目录树在正文区", !panel.ragBtn.hasClass("is-on") && panel.rows.length > 0 && !panel.ragMode, "");
+        ok("RAG 按钮初始未点亮（还没检索）", !panel.ragBtn.hasClass("is-on") && panel.ragState === "idle", "");
 
         panel.ragInput.value = "反向代理怎么配";
         const searchPromise = panel.runRagSearch();
-        ok("RAG 检索中：进入 ragMode、loading 态、RAG 按钮点亮、正文区显示检索提示",
-            panel.ragMode === true && panel.ragState === "loading" && panel.ragBtn.hasClass("is-on") &&
+        ok("RAG 检索中：loading 态、RAG 按钮点亮、结果区显示检索提示",
+            panel.ragState === "loading" && panel.ragBtn.hasClass("is-on") &&
             textOf(panel.body).indexOf("正在检索") >= 0, textOf(panel.body));
         const rres = await searchPromise;
-        ok("RAG 结果：正文区替换目录树（只剩结果卡片，无树行；标题/路径/命中块都在）",
-            panel.ragMode && panel.ragState === "done" && panel.ragRows.length === 1 && panel.rows.length === 0 &&
+        ok("RAG 结果：留在 AI 页结果区（标题/路径/命中块都在，不再替换目录树）",
+            panel.ragState === "done" && panel.ragRows.length === 1 &&
             panel.body.hasClass("qf-rag-body") && textOf(panel.body).indexOf("测试文章") >= 0 &&
-            textOf(panel.body).indexOf("命中片段：反向代理配置示例") >= 0 && textOf(panel.body).indexOf("小节 A") >= 0,
+            textOf(panel.body).indexOf("命中片段：反向代理配置示例") >= 0 && textOf(panel.body).indexOf("小节 A") >= 0 &&
+            textOf(panel.body).indexOf("命中 1 篇") >= 0,
             textOf(panel.body).slice(0, 140));
-        ok("RAG 结果卡片带 rel 数据集与「返回目录」按钮",
+        ok("RAG 结果卡片带 rel 数据集；标题行带「清空」按钮（没有「返回目录」）",
             panel.ragRows[0].el.dataset.rel === ROOT + "/测试目录/测试文章/测试文章.md" &&
-            textOf(panel.body).indexOf("返回目录") >= 0, panel.ragRows[0].el.dataset.rel);
-        ok("RAG 结果区把筛选命中条藏起来（不抢版面）", panel.hitbarEl.hasClass("is-hidden"), "");
-        panel.backToTree();
-        ok("返回目录：退出 ragMode、撤掉 qf-rag-body、RAG 按钮熄灭、目录树重新渲染出来",
-            !panel.ragMode && !panel.body.hasClass("qf-rag-body") && !panel.ragBtn.hasClass("is-on") && panel.rows.length > 0,
-            "rows=" + panel.rows.length);
+            textOf(panel.body).indexOf("清空") >= 0 && textOf(panel.body).indexOf("返回目录") < 0,
+            panel.ragRows[0].el.dataset.rel);
+        /* 清空：回到引导态、输入框清空、RAG 按钮熄灭 */
+        panel.clearResults();
+        ok("清空：回到引导态、清空输入框、RAG 按钮熄灭",
+            panel.ragState === "idle" && panel.ragQuery === "" && panel.ragInput.value === "" &&
+            panel.ragRows.length === 0 && !panel.ragBtn.hasClass("is-on") &&
+            textOf(panel.body).indexOf("输入一句自然语言问题") >= 0, "");
 
-        /* 在目录搜索框一打字就退出 RAG 结果视图 */
+        /* 再点一次 RAG 按钮 = 重跑当前问题 */
         panel.ragInput.value = "反向代理";
         await panel.runRagSearch();
-        panel.input.value = "";
-        panel.onInput();
-        ok("在下面的搜索框输入 / 点筛选条件：自动退出 RAG 结果视图回到目录树",
-            !panel.ragMode && panel.rows.length > 0 && panel.body.hasClass("qf-query") === false, "");
-        /* 点 RAG 按钮（再点一次）也能切换回来 */
-        panel.ragInput.value = "反向代理";
-        await panel.runRagSearch();
+        const beforeRe = panel.ragRows.length;
         panel.ragBtn.dispatch("click");
-        ok("再点一次 RAG 按钮回到目录树", !panel.ragMode && panel.rows.length > 0 && !panel.ragBtn.hasClass("is-on"), "");
+        ok("RAG 按钮：结果出来后点一下 = 按当前输入重跑（loading 态跟着回来）", panel.ragState === "loading" && beforeRe === 1, "state=" + panel.ragState);
+        const secondRun = await new Promise((res) => setTimeout(() => res(panel.ragState), 30));
+        ok("重跑完成：结果区重新出卡片", secondRun === "done" && panel.ragRows.length === 1, "state=" + secondRun);
 
         /* stale 提示 + 空结果 */
         fakePlugin.ragSearch = async (q) => ({ query: q, stale: true, results: [] });
@@ -3515,13 +3533,13 @@ function textOf(el) {
         const rres2 = await panel.rebuildRagThenSearch();
         ok("点「建立索引」：调 buildRagIndex（带进度）后自动重跑检索并出结果",
             fBuilt === 1 && panel.ragState === "done" && panel.ragRows.length === 1 && !!rres2, "built=" + fBuilt + " state=" + panel.ragState);
-        panel.backToTree();
+        panel.clearResults();
         panel.ragInput.value = "   ";
         const emptyRes = await panel.runRagSearch();
-        ok("RAG 输入为空：只给引导提示、不报错",
-            panel.ragMode && panel.ragState === "empty" && emptyRes === null &&
-            textOf(panel.body).indexOf("在上面的 RAG 条里输入") >= 0, "");
-        panel.backToTree();
+        ok("RAG 输入为空：只给引导提示、不报错（空态也带清空）",
+            panel.ragState === "empty" && emptyRes === null &&
+            textOf(panel.body).indexOf("先在输入框里输入一句自然语言问题") >= 0, "");
+        panel.clearResults();
 
         /* 面板齿轮按钮 → 设置弹窗（真实 lib 已注入 window/require 侧缓存） */
         const libLoaded = await P.ensureRagLib(app, "plugins/00_xyblue135-files-diy");
@@ -3545,10 +3563,40 @@ function textOf(el) {
                 "keys=" + Object.keys(win.FILES_DIY_RAG || {}).length);
         })();
         const gm = panel.openRagSettings();
-        ok("面板「设置」按钮：打开 RAG 设置弹窗（14 个字段行）",
+        ok("AI 页「设置」齿轮：打开 RAG 设置弹窗（14 个字段行）",
             !!gm && typeof gm.open === "function" && gm.rows && gm.rows.length === 14, gm && gm.rows && gm.rows.length);
         if (gm) gm.close();
         panel.destroy();
+
+        /* ---- 23.6b 左侧栏独立 AI · RAG 视图：注册、显示名 / 图标、激活 ---- */
+        {
+            const aiLeaf = new harness.FakeLeaf(app);
+            aiLeaf._plugin = plugin;
+            const origGetLeftLeaf = workspace.getLeftLeaf;
+            const origGetLeaves = workspace.getLeavesOfType;
+            const origReveal = workspace.revealLeaf;
+            const origEnsure = workspace.ensureSideLeaf;
+            workspace.ensureSideLeaf = undefined;
+            workspace.getLeftLeaf = () => aiLeaf;
+            workspace.getLeavesOfType = (t) => (aiLeaf.type === t ? [aiLeaf] : []);
+            workspace.revealLeaf = () => { };
+            try {
+                await plugin.activateAiView(false);
+                ok("AI · RAG 视图：type = xyblue135-files-diy-ai / 显示名「AI · RAG」/ 图标 sparkles / RagPanel 已挂载",
+                    P.RAG_VIEW_TYPE === "xyblue135-files-diy-ai" &&
+                    !!aiLeaf.view && aiLeaf.view.getViewType() === "xyblue135-files-diy-ai" &&
+                    aiLeaf.view.getDisplayText() === "AI · RAG" && aiLeaf.view.getIcon() === "sparkles" &&
+                    !!aiLeaf.view.panel && aiLeaf.view.panel.ragInput.hasClass("qf-rag-input") &&
+                    aiLeaf.view.panel.body.hasClass("qf-rag-body"), aiLeaf.type);
+                if (aiLeaf.view && aiLeaf.view.onClose) await aiLeaf.view.onClose();
+            } finally {
+                workspace.getLeftLeaf = origGetLeftLeaf;
+                workspace.getLeavesOfType = origGetLeaves;
+                workspace.revealLeaf = origReveal;
+                if (origEnsure === undefined) { try { delete workspace.ensureSideLeaf; } catch (e) { } }
+                else workspace.ensureSideLeaf = origEnsure;
+            }
+        }
 
         /* ---- 23.7 插件层 RAG 方法（临时索引目录，不碰真库 00-rag/index） ---- */
         const oldGetBase = vault.adapter.getBasePath;

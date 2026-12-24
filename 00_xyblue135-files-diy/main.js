@@ -6,7 +6,8 @@
  *       - 空格分词 AND；/分类 过滤目录；#标签 过滤标签；@状态 过滤 完成/未完成/开放/私密（旧英文别名仍可用）
  *       - ↑↓ 选择，Enter 当前标签打开，Ctrl+Enter 新标签，Shift+Enter 分屏，Alt+C 复制路径
  *       元数据读自每篇的 files/metadata.json（2026-12-22 起文章 md 无 frontmatter），索引首次打开面板时惰性构建。
- *       顶栏第二条（4.8.0）是本地离线 RAG 检索（ONNX 向量 + BM25，模型与索引在库根 00-rag/）。
+ *       左侧栏两个标签页（4.9.0）：整理页（目录树 / 筛选 / 格式校验）与 AI · RAG 页
+ *       （本地离线检索，4.8.0 引擎：ONNX 向量 + BM25，模型与索引在库根 00-rag/）。
  *       拼音表由 lib/pinyin.js 提供（GB2312 一级字库 + 库内实际用字，pypinyin 数据生成）。
  */
 "use strict";
@@ -90,10 +91,12 @@ const DEFAULT_SETTINGS = {
      *   00-rag/index/                      manifest.json / chunks.json / vectors.f32
      * ragSettings：null = 用 lib/rag.js 的默认设置（14 个字段都看、不限范围）；
      *              在「RAG 设置」弹窗里改过后存完整对象（结构见 lib/rag.js normalizeRagSettings）。
-     * aiEnabled：顶栏 AI 按钮的启停状态（持久化）；AI 问答接口地址尚未接入，仅记录状态。 */
+     * aiEnabled：AI 面板顶栏 AI 按钮的启停状态（持久化）；AI 问答接口地址尚未接入，仅记录状态。
+     * aiPanelOpen：左侧栏 AI · RAG 标签页当前是否开着（记住，下次启动恢复；与整理页 autoOpenPanel 独立）。 */
     ragBaseDir: "00-rag",
     ragSettings: null,
     aiEnabled: false,
+    aiPanelOpen: false,
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -2519,6 +2522,8 @@ function runPdfBrowser(browser, htmlPath, pdfPath) {
  * 两者共用 FinderPanel，只是 compact 标志与宿主不同。 */
 
 const VIEW_TYPE = "xyblue135-files-diy-view";
+/* 左侧栏第二个标签页：AI · RAG（4.9.0）—— 检索条 + 结果区，独立于整理页的目录树 */
+const RAG_VIEW_TYPE = "xyblue135-files-diy-ai";
 
 /* 层级缩进：每层 14px，第一层左边留 6px。
  * 缩进不再写进 padding-left，而是由行首一根固定宽度的「竖线栏」(.qf-rails) 撑出来 ——
@@ -2572,16 +2577,6 @@ class FinderPanel {
         this._saveTimer = 0;
         this.newbarFolder = null;         // 新建条当前的目标目录（右键点的那个）
         this.onEscape = null;
-        /* RAG 结果视图（4.8.0）：ragMode = 正文区被 RAG 结果替换（不是目录树）。
-         * mode 仍然只管目录树那套（tree / filter），两者互不干扰。 */
-        this.ragMode = false;
-        this.ragState = "idle";           // idle | empty | loading | done | error
-        this.ragQuery = "";
-        this.ragResults = null;
-        this.ragError = "";
-        this.ragCode = "";
-        this.ragRows = [];
-        this.ragBuildInfo = null;
     }
 
     get index() { return this.plugin.index; }
@@ -2595,58 +2590,6 @@ class FinderPanel {
         root.addClass("qf-panel");
         if (this.compact) root.addClass("is-compact");
 
-        /* 顶栏：AI / RAG 检索条 —— 最上面独立一行，与下面搜索框同格式。
-         * 右边三个按钮：
-         *   RAG  = 跑本地离线检索（ONNX 向量 + BM25 融合），结果直接替换下面的目录树；再点回到目录树
-         *   AI   = 启停开关（持久化 settings.aiEnabled；AI 问答接口地址还没接，先占位）
-         *   设置 = RAG 设置弹窗（选索引哪些元数据字段 / 时间范围 / 技术深度范围） */
-        const ragRow = root.createDiv({ cls: "qf-head qf-ragbar" });
-        this.ragInput = ragRow.createEl("input", {
-            type: "text",
-            cls: "qf-input qf-rag-input",
-            attr: {
-                placeholder: "RAG 语义查找：直接问一句话，回车检索（结果替换下面的目录树）",
-                spellcheck: "false",
-                autocomplete: "off",
-            },
-        });
-        this.ragInput.addEventListener("keydown", (e) => {
-            if (!e) return;
-            if (e.key === "Enter") {
-                if (e.preventDefault) e.preventDefault();
-                void this.runRagSearch();
-            } else if (e.key === "Escape" && this.ragMode) {
-                if (e.preventDefault) e.preventDefault();
-                this.backToTree();
-            }
-        });
-        this.ragBtn = ragRow.createEl("button", {
-            cls: "qf-rag-btn",
-            text: "RAG",
-            attr: { "aria-label": "RAG 本地检索", title: "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）\n结果替换目录树；再点一次回到目录树" },
-        });
-        this.ragBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            this.toggleRag();
-        });
-        this.aiBtn = ragRow.createEl("button", {
-            cls: "qf-rag-btn qf-ai-toggle",
-            text: "AI",
-            attr: { "aria-label": "AI 启停", title: "AI 启停开关（状态会记住）；AI 问答接口地址尚未接入，当前检索仍走本地 RAG" },
-        });
-        this.aiBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            this.toggleAi();
-        });
-        this.ragSetBtn = ragRow.createEl("button", {
-            cls: "qf-rag-set-btn",
-            attr: { "aria-label": "RAG 设置", title: "RAG 设置：自定义索引哪些元数据字段与取值范围" },
-        });
-        try { obsidian_1.setIcon(this.ragSetBtn, "settings"); } catch (e) { this.ragSetBtn.setText("⚙"); }
-        this.ragSetBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            this.openRagSettings();
-        });
 
         const head = root.createDiv({ cls: "qf-head" });
         this.input = head.createEl("input", {
@@ -2662,6 +2605,17 @@ class FinderPanel {
         });
         this.input.addEventListener("input", () => this.onInput());
         this.input.addEventListener("keydown", (e) => this.onKey(e));
+
+        /* 角落入口：切到左侧栏的 AI · RAG 标签页（整理页不放检索条，保持干净） */
+        this.aiOpenBtn = head.createEl("button", {
+            cls: "qf-icon-btn qf-head-ai",
+            attr: { "aria-label": "打开 AI · RAG 面板", title: "打开 AI · RAG 面板（左侧栏另一个标签页：本地 RAG 检索）" },
+        });
+        try { obsidian_1.setIcon(this.aiOpenBtn, "sparkles"); } catch (e) { this.aiOpenBtn.setText("AI"); }
+        this.aiOpenBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.openAiPanel();
+        });
 
         /* 第二行：筛选条件（一键只看一项）。
          * 这一行平时是「上锁 + 灰掉」的：单点筛选很容易误触、又把树剪得只剩几条，
@@ -2724,16 +2678,22 @@ class FinderPanel {
 
     destroy() {
         this.destroyed = true;
-        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的 RAG 检索
         this.rows = [];
         this.tailRows = [];
-        this.ragRows = [];
         this.expanded = null;
         if (this._saveTimer) window.clearTimeout(this._saveTimer);
     }
 
     focus() {
         if (this.input && this.input.focus) this.input.focus();
+    }
+
+    /* 角落 ✨ 按钮：切到左侧栏的 AI · RAG 标签页 */
+    openAiPanel() {
+        if (this.plugin && typeof this.plugin.activateAiView === "function") {
+            return Promise.resolve(this.plugin.activateAiView(true)).catch((e) => { console.warn("[files-diy] 打开 AI 面板失败", e); return null; });
+        }
+        return null;
     }
 
     iconBtn(parent, icon, title, handler) {
@@ -3114,288 +3074,20 @@ class FinderPanel {
         this.focus();
     }
 
-    /* ---------- 顶栏：RAG 检索 / AI 启停 / RAG 设置（4.8.0） ---------- */
-
-    paintRagBar() {
-        const aiOn = !!(this.settings && this.settings.aiEnabled);
-        if (this.ragBtn) {
-            this.ragBtn.toggleClass("is-on", !!this.ragMode);
-            this.ragBtn.title = this.ragMode
-                ? "RAG 本地检索中 · 再点一次回到目录树"
-                : "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）\n结果替换目录树";
-        }
-        if (this.aiBtn) {
-            this.aiBtn.toggleClass("is-on", aiOn);
-            this.aiBtn.title = (aiOn ? "AI 已开启（点击关闭）" : "AI 已关闭（点击开启）")
-                + "\nAI 问答接口地址尚未接入；回车检索仍走本地 RAG";
-        }
-        if (this.ragInput) {
-            const ph = aiOn
-                ? "AI / RAG 查找：一句话提问，回车检索（AI 接口未接入，先用本地 RAG）"
-                : "RAG 语义查找：直接问一句话，回车检索（结果替换下面的目录树）";
-            if (this.ragInput.placeholder !== ph) { try { this.ragInput.placeholder = ph; } catch (e) { } }
-        }
-    }
-
-    /* AI 按钮：只负责启停（持久化 settings.aiEnabled）。AI 问答接口地址没接，先记录状态。 */
-    toggleAi() {
-        const next = !(this.settings && this.settings.aiEnabled);
-        if (this.settings) this.settings.aiEnabled = next;
-        if (this.plugin && typeof this.plugin.saveSettings === "function") {
-            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
-        }
-        this.paintRagBar();
-        new obsidian_1.Notice(next
-            ? "AI：已开启（问答接口地址尚未接入，当前先用本地 RAG）"
-            : "AI：已关闭");
-        return next;
-    }
-
-    /* RAG 按钮：在「RAG 结果视图」和「目录树」之间切换 */
-    toggleRag() {
-        if (this.ragMode) { this.backToTree(); return; }
-        void this.runRagSearch();
-    }
-
-    backToTree() {
-        this.ragMode = false;
-        this.ragState = "idle";
-        this.ragQuery = "";
-        this.ragResults = null;
-        this.ragError = "";
-        this.ragCode = "";
-        this.ragBuildInfo = null;
-        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
-        this.paintRagBar();
-        this.renderTree();
-    }
-
-    /* 跑一次 RAG 检索：结果替换目录树（ragMode = true）。返回结果对象（失败/空返回 null） */
-    async runRagSearch(opts) {
-        const q = String((this.ragInput && this.ragInput.value) || "").trim();
-        this.ragMode = true;
-        this.ragQuery = q;
-        this.ragError = "";
-        this.ragCode = "";
-        this.ragBuildInfo = null;
-        this.paintRagBar();
-        if (!q) {
-            this.ragState = "empty";
-            this.ragResults = null;
-            this.render();
-            return null;
-        }
-        this.ragState = "loading";
-        this.ragResults = null;
-        this.render();
-        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
-        try {
-            if (!this.plugin || typeof this.plugin.ragSearch !== "function") throw new Error("RAG 引擎未接入");
-            const res = await this.plugin.ragSearch(q, opts);
-            if (this.destroyed || seq !== this._ragSeq) return res;
-            this.ragResults = res;
-            this.ragState = "done";
-            this.render();
-            return res;
-        } catch (e) {
-            if (this.destroyed || seq !== this._ragSeq) return null;
-            this.ragError = String((e && e.message) || e);
-            this.ragCode = (e && e.code) || "";
-            this.ragState = "error";
-            this.render();
-            return null;
-        }
-    }
-
-    /* 「建立索引 / 重建索引」：在结果区显示进度，建完自动重跑当前检索 */
-    async rebuildRagThenSearch() {
-        if (!this.plugin || typeof this.plugin.buildRagIndex !== "function") {
-            new obsidian_1.Notice("RAG 索引接口不可用");
-            return null;
-        }
-        this.ragState = "loading";
-        this.ragError = "";
-        this.ragCode = "";
-        this.ragBuildInfo = { phase: "prepare", done: 0, total: 0 };
-        this.render();
-        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
-        const paint = (done, total, phase) => {
-            if (this.destroyed || seq !== this._ragSeq) return;
-            this.ragBuildInfo = { phase, done, total };
-            let txt = "正在建立 RAG 索引：读取文章…";
-            if (phase === "embed") txt = "正在建立 RAG 索引：向量化 " + done + " / " + total;
-            try {
-                if (this.body && typeof this.body.querySelector === "function") {
-                    const hint = this.body.querySelector(".qf-rag-hint");
-                    if (hint) hint.textContent = txt;
-                }
-            } catch (e) { }
-        };
-        try {
-            await this.plugin.buildRagIndex({ onProgress: paint });
-        } catch (e) {
-            if (this.destroyed || seq !== this._ragSeq) return null;
-            this.ragState = "error";
-            this.ragError = String((e && e.message) || e);
-            this.ragCode = (e && e.code) || "";
-            this.ragBuildInfo = null;
-            this.render();
-            return null;
-        }
-        if (this.destroyed || seq !== this._ragSeq) return null;
-        return await this.runRagSearch();
-    }
-
-    /* 齿轮按钮：RAG 设置弹窗（索引哪些元数据字段 / 时间范围 / 技术深度范围 / topK） */
-    openRagSettings() {
-        const show = (lib) => {
-            if (this.destroyed) return null;
-            const modal = new RagSettingsModal(this.app, this.plugin, lib, (saved) => {
-                if (this.destroyed) return;
-                if (saved && saved.rebuild) void this.rebuildRagThenSearch();
-                else if (this.ragMode) void this.runRagSearch();
-            });
-            modal.open();
-            this._ragSettingsModal = modal;
-            return modal;
-        };
-        const have = ragLibSync();
-        if (have) return show(have);
-        if (this.plugin && typeof this.plugin.ragLib === "function") {
-            return Promise.resolve(this.plugin.ragLib()).then((lib) => {
-                if (!lib) { new obsidian_1.Notice("lib/rag.js 加载失败，无法打开 RAG 设置"); return null; }
-                return show(lib);
-            });
-        }
-        new obsidian_1.Notice("lib/rag.js 尚未加载，稍后再试");
-        return null;
-    }
-
-    openRagResult(r) {
-        const rel = r && r.rel;
-        if (!rel) return;
-        const name = r.name || String(rel).split("/").pop().replace(/\.md$/i, "");
-        const item = { path: rel, name, rel, file: null };
-        if (this.plugin && typeof this.plugin.recordRecent === "function") this.plugin.recordRecent(rel);
-        if (!openNoteFile(this.app, item, false)) {
-            try { this.app.workspace.openLinkText(rel, "", false); } catch (e) { }
-        }
-    }
-
-    /* 正文区显示 RAG 结果（替代目录树）：每篇一张卡片（标题 + 路径 + 命中块），点开文章 */
-    renderRagResults() {
-        const body = this.body;
-        if (!body) return;
-        if (this.hitbarEl) this.hitbarEl.addClass("is-hidden");
-        this.rows = [];
-        this.tailRows = [];
-        this.ragRows = [];
-        body.empty();
-        if (typeof body.addClass === "function") body.addClass("qf-rag-body");
-
-        const top = body.createDiv({ cls: "qf-rag-head" });
-        top.createSpan({
-            cls: "qf-rag-head-title",
-            text: this.ragQuery ? ("RAG 检索：「" + this.ragQuery + "」") : "RAG 检索",
-        });
-        const back = top.createEl("button", { cls: "qf-rag-back", text: "返回目录" });
-        back.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.backToTree(); });
-
-        if (this.ragState === "empty") {
-            body.createDiv({
-                cls: "qf-empty",
-                text: "在上面的 RAG 条里输入一句自然语言问题（回车或点 RAG）—— 本地离线检索，不联网。",
-            });
-            return;
-        }
-        if (this.ragState === "loading") {
-            let txt = "正在检索…（本地 ONNX 向量 + BM25 融合）";
-            if (this.ragBuildInfo) {
-                const bi = this.ragBuildInfo;
-                txt = bi.phase === "embed"
-                    ? ("正在建立 RAG 索引：向量化 " + bi.done + " / " + bi.total)
-                    : "正在建立 RAG 索引：读取文章…";
-            }
-            body.createDiv({ cls: "qf-rag-hint", text: txt });
-            return;
-        }
-        if (this.ragState === "error") {
-            const noIdx = this.ragCode === "NO_INDEX";
-            const box = body.createDiv({ cls: "qf-rag-error" });
-            box.createDiv({
-                cls: "qf-rag-error-text",
-                text: noIdx ? "RAG 索引还没有建立。" : ("RAG 检索失败：" + this.ragError),
-            });
-            if (noIdx) {
-                box.createDiv({
-                    cls: "qf-rag-error-sub",
-                    text: "首次使用需要把白名单内的文章切块并本地向量化（只跑一次，之后只增量更新）。Obsidian 内只能单线程，全库首建约 20~35 分钟；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（约 10 分钟）再回来重试。",
-                });
-                const mk = box.createEl("button", { cls: "qf-rag-build-btn mod-cta", text: "建立索引" });
-                mk.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
-            } else {
-                const retry = box.createEl("button", { cls: "qf-rag-build-btn", text: "重试" });
-                retry.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.runRagSearch(); });
-            }
-            return;
-        }
-        const res = this.ragResults || { query: this.ragQuery, results: [] };
-        if (res.stale) {
-            const warn = body.createDiv({ cls: "qf-rag-stale" });
-            warn.createSpan({ text: "索引是按旧的 RAG 设置建立的，结果可能不完整。" });
-            const rb = warn.createEl("button", { cls: "qf-rag-build-btn", text: "重建索引" });
-            rb.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
-        }
-        const list = res.results || [];
-        if (!list.length) {
-            body.createDiv({
-                cls: "qf-empty",
-                text: "没有检索到相关内容。换个说法，或检查 RAG 设置里是不是把相关字段 / 范围排除掉了。",
-            });
-            return;
-        }
-        body.createDiv({ cls: "qf-rag-count", text: "命中 " + list.length + " 篇（向量 + 关键词融合排序）" });
-        for (const r of list) {
-            const card = body.createDiv({ cls: "qf-rag-card" });
-            try { card.dataset.rel = r.rel || ""; } catch (e) { }
-            const name = r.name || String(r.rel || "").split("/").pop().replace(/\.md$/i, "");
-            card.createDiv({ cls: "qf-rag-title", text: name });
-            card.createDiv({ cls: "qf-rag-path", text: r.rel || "" });
-            for (const c of (r.chunks || [])) {
-                const ch = card.createDiv({ cls: "qf-rag-chunk" });
-                const head = c.heading ? c.heading : (c.kind === "meta" ? "元数据" : "正文");
-                ch.createDiv({ cls: "qf-rag-chunk-head", text: head });
-                ch.createDiv({ cls: "qf-rag-chunk-text", text: String(c.text || "").slice(0, 260) });
-            }
-            card.addEventListener("click", (e) => {
-                if (e && e.preventDefault) e.preventDefault();
-                this.openRagResult(r);
-            });
-            this.ragRows.push({ rel: r.rel, el: card, result: r });
-        }
-    }
-
     /* ---------- 渲染分派 ---------- */
 
-    /* 平时只有一种视图：目录树。条件不是「切到另一个页面去搜」，
+    /* 整理页只有一种视图：目录树。条件不是「切到另一个页面去搜」，
      * 而是「在树上把不符合的枝叶剪掉」——上层的分类位置必须还在，
      * 否则就没法一眼看出「这批未完成集中在哪个目录」。
-     * RAG 检索时正文区临时换成结果卡片（ragMode），退出后回到原来的目录树。 */
+     * 本地 RAG 检索在左侧栏另一个标签页（AI · RAG，4.9.0），不挤在这里。 */
     render() {
         if (!this.input || this.destroyed) return;
-        this.paintRagBar();
         this.syncPresets();
-        if (this.ragMode) { this.renderRagResults(); return; }
         this.renderTree();
     }
 
     /* 文件增删改后刷新：当前行留在原位（新建/删除发生在别处时，别把视线甩走） */
     refresh() {
-        if (this.ragMode) {
-            /* RAG 结果视图不跟着目录树刷新；只对齐顶栏状态（设置 / AI 开关可能在别处变过） */
-            this.paintRagBar();
-            return;
-        }
         const prev = this.rows[this.active] ? this.rows[this.active].node : null;
         const anchor = this.captureAnchor(prev);
         this.syncPresets();
@@ -3403,14 +3095,6 @@ class FinderPanel {
     }
 
     onInput() {
-        /* 在目录树搜索框里一打字就退出 RAG 结果视图（用户回到找目录树了） */
-        if (this.ragMode) {
-            this.ragMode = false;
-            this.ragState = "idle";
-            this.ragResults = null;
-            this.ragBuildInfo = null;
-            this.paintRagBar();
-        }
         this.syncPresets();
         this.renderTree();
     }
@@ -3494,7 +3178,6 @@ class FinderPanel {
      * 用来做「展开/折叠后视线不动」（见 captureAnchor / restoreAnchor）。 */
     renderTree(opts) {
         if (!this.body || this.destroyed) return;
-        if (typeof this.body.removeClass === "function") this.body.removeClass("qf-rag-body");
         const anchor = (opts && opts.anchor) || null;
         const q = String((this.input && this.input.value) || "").trim();
         this.mode = q ? "filter" : "tree";
@@ -4560,6 +4243,383 @@ class FinderPanel {
     }
 }
 
+/* ---------------- AI · RAG 面板（4.9.0） ----------------
+ * 左侧栏第二个标签页（和「files-diy」整理页并排）：
+ *   顶栏一条 RAG 检索条 + RAG / AI 启停 / 设置齿轮；下面是常驻结果区。
+ * 整理页只管目录树 / 筛选 / 格式校验，不再放 RAG 条 —— 两边操作节奏不同
+ *（整理是连续点很多下，检索是问一句读一串），拆开后各自保留输入与结果，
+ * 也不用再靠「在搜索框打字就退回目录树」。引擎 / 索引 / RAG 设置仍在插件层共用。 */
+class RagPanel {
+    constructor(host) {
+        this.app = host.app;
+        this.plugin = host.plugin;
+        this.containerEl = host.containerEl;
+        this.compact = !!host.compact;
+        this.destroyed = false;
+        this.ragState = "idle";           // idle | empty | loading | done | error
+        this.ragQuery = "";
+        this.ragResults = null;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragRows = [];
+        this.ragBuildInfo = null;
+        this._ragSeq = 0;
+    }
+
+    get settings() { return this.plugin.settings; }
+
+    /* ---------- 骨架 ---------- */
+
+    mount() {
+        const root = this.containerEl;
+        root.empty();
+        root.addClass("qf-panel");
+        root.addClass("qf-ai-panel");
+        if (this.compact) root.addClass("is-compact");
+
+        /* 顶栏：检索条 ＋ RAG（跑检索）/ AI（启停开关）/ 设置（RAG 设置弹窗） */
+        const ragRow = root.createDiv({ cls: "qf-head qf-ragbar" });
+        this.ragInput = ragRow.createEl("input", {
+            type: "text",
+            cls: "qf-input qf-rag-input",
+            attr: {
+                placeholder: "RAG 语义查找：直接问一句话，回车检索",
+                spellcheck: "false",
+                autocomplete: "off",
+            },
+        });
+        this.ragInput.addEventListener("keydown", (e) => {
+            if (!e) return;
+            if (e.key === "Enter") {
+                if (e.preventDefault) e.preventDefault();
+                void this.runRagSearch();
+            }
+        });
+        this.ragBtn = ragRow.createEl("button", {
+            cls: "qf-rag-btn",
+            text: "RAG",
+            attr: { "aria-label": "RAG 本地检索", title: "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）" },
+        });
+        this.ragBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            void this.runRagSearch();
+        });
+        this.aiBtn = ragRow.createEl("button", {
+            cls: "qf-rag-btn qf-ai-toggle",
+            text: "AI",
+            attr: { "aria-label": "AI 启停", title: "AI 启停开关（状态会记住）；AI 问答接口地址尚未接入，当前检索仍走本地 RAG" },
+        });
+        this.aiBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleAi();
+        });
+        this.ragSetBtn = ragRow.createEl("button", {
+            cls: "qf-rag-set-btn",
+            attr: { "aria-label": "RAG 设置", title: "RAG 设置：自定义索引哪些元数据字段与取值范围" },
+        });
+        try { obsidian_1.setIcon(this.ragSetBtn, "settings"); } catch (e) { this.ragSetBtn.setText("⚙"); }
+        this.ragSetBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.openRagSettings();
+        });
+
+        /* 结果区常驻（空态 / 引导 / 检索结果 / 错误都在这里） */
+        this.body = root.createDiv({ cls: "qf-body qf-rag-body" });
+        this.body.addEventListener("contextmenu", (e) => {
+            if (e && e.preventDefault) e.preventDefault();      // 不该弹面板自己的右键菜单
+        });
+
+        this.render();
+    }
+
+    destroy() {
+        this.destroyed = true;
+        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
+        this.ragRows = [];
+    }
+
+    focus() {
+        if (this.ragInput && this.ragInput.focus) this.ragInput.focus();
+    }
+
+    /* 外部刷新（文件 / 设置变化）：只对齐顶栏状态，不打断在飞的检索或已有结果 */
+    refresh() {
+        if (!this.destroyed) this.paintRagBar();
+    }
+
+    /* ---------- 顶栏：RAG 检索 / AI 启停 / RAG 设置 ---------- */
+
+    paintRagBar() {
+        const aiOn = !!(this.settings && this.settings.aiEnabled);
+        if (this.ragBtn) {
+            this.ragBtn.toggleClass("is-on", this.ragState === "loading" || this.ragState === "done");
+            this.ragBtn.title = this.ragState === "done"
+                ? "RAG 本地检索 · 再点一次重跑当前问题"
+                : "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）";
+        }
+        if (this.aiBtn) {
+            this.aiBtn.toggleClass("is-on", aiOn);
+            this.aiBtn.title = (aiOn ? "AI 已开启（点击关闭）" : "AI 已关闭（点击开启）")
+                + "\nAI 问答接口地址尚未接入；回车检索仍走本地 RAG";
+        }
+        if (this.ragInput) {
+            const ph = aiOn
+                ? "AI / RAG 查找：一句话提问，回车检索（AI 接口未接入，先用本地 RAG）"
+                : "RAG 语义查找：直接问一句话，回车检索";
+            if (this.ragInput.placeholder !== ph) { try { this.ragInput.placeholder = ph; } catch (e) { } }
+        }
+    }
+
+    /* AI 按钮：只负责启停（持久化 settings.aiEnabled）。AI 问答接口地址没接，先记录状态。 */
+    toggleAi() {
+        const next = !(this.settings && this.settings.aiEnabled);
+        if (this.settings) this.settings.aiEnabled = next;
+        if (this.plugin && typeof this.plugin.saveSettings === "function") {
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+        }
+        this.paintRagBar();
+        new obsidian_1.Notice(next
+            ? "AI：已开启（问答接口地址尚未接入，当前先用本地 RAG）"
+            : "AI：已关闭");
+        return next;
+    }
+
+    /* 清空当前检索：回到引导态（输入框也清空） */
+    clearResults() {
+        this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
+        this.ragState = "idle";
+        this.ragQuery = "";
+        this.ragResults = null;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = null;
+        if (this.ragInput) { try { this.ragInput.value = ""; } catch (e) { } }
+        this.render();
+        if (this.ragInput && this.ragInput.focus) this.ragInput.focus();
+    }
+
+    /* 跑一次 RAG 检索（Enter / RAG 按钮）。返回结果对象（失败 / 空返回 null） */
+    async runRagSearch(opts) {
+        const q = String((this.ragInput && this.ragInput.value) || "").trim();
+        this.ragQuery = q;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = null;
+        if (!q) {
+            this.ragState = "empty";
+            this.ragResults = null;
+            this.render();
+            return null;
+        }
+        this.ragState = "loading";
+        this.ragResults = null;
+        this.render();
+        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
+        try {
+            if (!this.plugin || typeof this.plugin.ragSearch !== "function") throw new Error("RAG 引擎未接入");
+            const res = await this.plugin.ragSearch(q, opts);
+            if (this.destroyed || seq !== this._ragSeq) return res;
+            this.ragResults = res;
+            this.ragState = "done";
+            this.render();
+            return res;
+        } catch (e) {
+            if (this.destroyed || seq !== this._ragSeq) return null;
+            this.ragError = String((e && e.message) || e);
+            this.ragCode = (e && e.code) || "";
+            this.ragState = "error";
+            this.render();
+            return null;
+        }
+    }
+
+    /* 「建立索引 / 重建索引」：在结果区显示进度，建完自动重跑当前检索 */
+    async rebuildRagThenSearch() {
+        if (!this.plugin || typeof this.plugin.buildRagIndex !== "function") {
+            new obsidian_1.Notice("RAG 索引接口不可用");
+            return null;
+        }
+        this.ragState = "loading";
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragBuildInfo = { phase: "prepare", done: 0, total: 0 };
+        this.render();
+        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
+        const paint = (done, total, phase) => {
+            if (this.destroyed || seq !== this._ragSeq) return;
+            this.ragBuildInfo = { phase, done, total };
+            let txt = "正在建立 RAG 索引：读取文章…";
+            if (phase === "embed") txt = "正在建立 RAG 索引：向量化 " + done + " / " + total;
+            try {
+                if (this.body && typeof this.body.querySelector === "function") {
+                    const hint = this.body.querySelector(".qf-rag-hint");
+                    if (hint) hint.textContent = txt;
+                }
+            } catch (e) { }
+        };
+        try {
+            await this.plugin.buildRagIndex({ onProgress: paint });
+        } catch (e) {
+            if (this.destroyed || seq !== this._ragSeq) return null;
+            this.ragState = "error";
+            this.ragError = String((e && e.message) || e);
+            this.ragCode = (e && e.code) || "";
+            this.ragBuildInfo = null;
+            this.render();
+            return null;
+        }
+        if (this.destroyed || seq !== this._ragSeq) return null;
+        return await this.runRagSearch();
+    }
+
+    /* 齿轮按钮：RAG 设置弹窗（索引哪些元数据字段 / 时间范围 / 技术深度范围 / topK） */
+    openRagSettings() {
+        const show = (lib) => {
+            if (this.destroyed) return null;
+            const modal = new RagSettingsModal(this.app, this.plugin, lib, (saved) => {
+                if (this.destroyed) return;
+                if (saved && saved.rebuild) void this.rebuildRagThenSearch();
+                else if (this.ragQuery && this.ragState !== "idle") void this.runRagSearch();
+            });
+            modal.open();
+            this._ragSettingsModal = modal;
+            return modal;
+        };
+        const have = ragLibSync();
+        if (have) return show(have);
+        if (this.plugin && typeof this.plugin.ragLib === "function") {
+            return Promise.resolve(this.plugin.ragLib()).then((lib) => {
+                if (!lib) { new obsidian_1.Notice("lib/rag.js 加载失败，无法打开 RAG 设置"); return null; }
+                return show(lib);
+            });
+        }
+        new obsidian_1.Notice("lib/rag.js 尚未加载，稍后再试");
+        return null;
+    }
+
+    openRagResult(r) {
+        const rel = r && r.rel;
+        if (!rel) return;
+        const name = r.name || String(rel).split("/").pop().replace(/\.md$/i, "");
+        const item = { path: rel, name, rel, file: null };
+        if (this.plugin && typeof this.plugin.recordRecent === "function") this.plugin.recordRecent(rel);
+        if (!openNoteFile(this.app, item, false)) {
+            try { this.app.workspace.openLinkText(rel, "", false); } catch (e) { }
+        }
+    }
+
+    /* ---------- 结果区 ---------- */
+
+    render() {
+        if (!this.body || this.destroyed) return;
+        this.paintRagBar();
+        this.renderRagResults();
+    }
+
+    /* 每篇一张卡片（标题 + 路径 + 命中块），点开文章；没有目录树，结果常驻本页 */
+    renderRagResults() {
+        const body = this.body;
+        if (!body) return;
+        this.ragRows = [];
+        body.empty();
+
+        const top = body.createDiv({ cls: "qf-rag-head" });
+        top.createSpan({
+            cls: "qf-rag-head-title",
+            text: this.ragQuery ? ("RAG 检索：「" + this.ragQuery + "」") : "RAG 本地检索",
+        });
+        if (this.ragState !== "idle") {
+            const clear = top.createEl("button", { cls: "qf-rag-clear", text: "清空" });
+            clear.title = "清空当前检索与结果";
+            clear.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.clearResults(); });
+        }
+
+        if (this.ragState === "idle") {
+            body.createDiv({
+                cls: "qf-empty",
+                text: "输入一句自然语言问题，回车开始本地检索 —— 离线 ONNX 向量 + BM25 融合排序，不出本机。",
+            });
+            body.createDiv({
+                cls: "qf-rag-hint",
+                text: "点右上角齿轮选择索引哪些元数据字段与取值范围；命中卡片点开即打开对应笔记。也可以直接问配置项名、报错码或文章里的原话。",
+            });
+            return;
+        }
+        if (this.ragState === "empty") {
+            body.createDiv({
+                cls: "qf-empty",
+                text: "先在输入框里输入一句自然语言问题，再回车（或点 RAG）—— 本地离线检索，不联网。",
+            });
+            return;
+        }
+        if (this.ragState === "loading") {
+            let txt = "正在检索…（本地 ONNX 向量 + BM25 融合）";
+            if (this.ragBuildInfo) {
+                const bi = this.ragBuildInfo;
+                txt = bi.phase === "embed"
+                    ? ("正在建立 RAG 索引：向量化 " + bi.done + " / " + bi.total)
+                    : "正在建立 RAG 索引：读取文章…";
+            }
+            body.createDiv({ cls: "qf-rag-hint", text: txt });
+            return;
+        }
+        if (this.ragState === "error") {
+            const noIdx = this.ragCode === "NO_INDEX";
+            const box = body.createDiv({ cls: "qf-rag-error" });
+            box.createDiv({
+                cls: "qf-rag-error-text",
+                text: noIdx ? "RAG 索引还没有建立。" : ("RAG 检索失败：" + this.ragError),
+            });
+            if (noIdx) {
+                box.createDiv({
+                    cls: "qf-rag-error-sub",
+                    text: "首次使用需要把白名单内的文章切块并本地向量化（只跑一次，之后只增量更新）。Obsidian 内只能单线程，全库首建约 20~35 分钟；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（约 10 分钟）再回来重试。",
+                });
+                const mk = box.createEl("button", { cls: "qf-rag-build-btn mod-cta", text: "建立索引" });
+                mk.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
+            } else {
+                const retry = box.createEl("button", { cls: "qf-rag-build-btn", text: "重试" });
+                retry.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.runRagSearch(); });
+            }
+            return;
+        }
+        const res = this.ragResults || { query: this.ragQuery, results: [] };
+        if (res.stale) {
+            const warn = body.createDiv({ cls: "qf-rag-stale" });
+            warn.createSpan({ text: "索引是按旧的 RAG 设置建立的，结果可能不完整。" });
+            const rb = warn.createEl("button", { cls: "qf-rag-build-btn", text: "重建索引" });
+            rb.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
+        }
+        const list = res.results || [];
+        if (!list.length) {
+            body.createDiv({
+                cls: "qf-empty",
+                text: "没有检索到相关内容。换个说法，或检查 RAG 设置里是不是把相关字段 / 范围排除掉了。",
+            });
+            return;
+        }
+        body.createDiv({ cls: "qf-rag-count", text: "命中 " + list.length + " 篇（向量 + 关键词融合排序）" });
+        for (const r of list) {
+            const card = body.createDiv({ cls: "qf-rag-card" });
+            try { card.dataset.rel = r.rel || ""; } catch (e) { }
+            const name = r.name || String(r.rel || "").split("/").pop().replace(/\.md$/i, "");
+            card.createDiv({ cls: "qf-rag-title", text: name });
+            card.createDiv({ cls: "qf-rag-path", text: r.rel || "" });
+            for (const c of (r.chunks || [])) {
+                const ch = card.createDiv({ cls: "qf-rag-chunk" });
+                const head = c.heading ? c.heading : (c.kind === "meta" ? "元数据" : "正文");
+                ch.createDiv({ cls: "qf-rag-chunk-head", text: head });
+                ch.createDiv({ cls: "qf-rag-chunk-text", text: String(c.text || "").slice(0, 260) });
+            }
+            card.addEventListener("click", (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                this.openRagResult(r);
+            });
+            this.ragRows.push({ rel: r.rel, el: card, result: r });
+        }
+    }
+}
+
 /* ---------------- 删除确认 ----------------
  * 删除是不可逆的，所以每次都在这里停一下：写清楚「删哪个路径」「几篇笔记几个附件」
  * 「files 也一起没了」，确认按钮才是红色警告样式。 */
@@ -5473,6 +5533,42 @@ class FilesDiyView extends obsidian_1.ItemView {
     }
 }
 
+
+/* 左侧栏第二个标签页：AI · RAG（4.9.0）
+ * 独立的 ItemView，和 FilesDiyView（整理页）在左侧栏里并排成两个标签页；
+ * 各自保留输入与结果状态，共用插件层的 RAG 引擎、索引与 RAG 设置。 */
+class FilesDiyAiView extends obsidian_1.ItemView {
+    constructor(leaf, plugin) {
+        super(leaf);
+        this.plugin = plugin;
+        this.panel = null;
+    }
+
+    getViewType() { return RAG_VIEW_TYPE; }
+    getDisplayText() { return "AI · RAG"; }
+    getIcon() { return "sparkles"; }
+
+    async onOpen() {
+        this.contentEl.empty();
+        this.contentEl.addClass("qf-view-content");
+        this.panel = new RagPanel({
+            app: this.app,
+            plugin: this.plugin,
+            containerEl: this.contentEl,
+            compact: true,
+        });
+        this.panel.mount();
+    }
+
+    async onClose() {
+        if (this.panel) {
+            this.panel.destroy();
+            this.panel = null;
+        }
+        this.contentEl.empty();
+    }
+}
+
 /* ---------------- 弹窗（保留：命令面板里快速搜一次就关） ---------------- */
 
 class FilesDiyModal extends obsidian_1.Modal {
@@ -5757,8 +5853,8 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "RAG 本地检索（离线）" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "左侧栏最上面那条是 RAG / AI 检索条：RAG 按钮跑本地离线混合检索（正文按 ## 结构切块 + 元数据块 → BM25 + ONNX 向量 → RRF 融合），" +
-            "结果直接替换下面的目录树；设为「不扫描」的字段既不参与筛选、也不进元数据块。" +
+            "左侧栏「AI · RAG」标签页里是 RAG 检索条（整理页搜索框右侧的 ✨ 按钮可直接切过去，也可从命令面板打开）：RAG 按钮跑本地离线混合检索（正文按 ## 结构切块 + 元数据块 → BM25 + ONNX 向量 → RRF 融合），" +
+            "结果以卡片留在该页，不挤占整理页的目录树；设为「不扫描」的字段既不参与筛选、也不进元数据块。" +
             "模型（bge-small-zh-v1.5 量化 ONNX）、ONNX 运行时和索引都在库根下的 00-rag/ 目录里，不联网。"
         );
         new obsidian_1.Setting(containerEl)
@@ -6269,8 +6365,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this._ragEngineLib = null;
         this._ragThreads = 0;
         this._ragBuild = null;
+        this._unloading = false;
+        this._layoutReady = false;
+        this._aiOpenTimer = 0;
 
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
+        this.registerView(RAG_VIEW_TYPE, (leaf) => new FilesDiyAiView(leaf, this));
         this.registerView(META_VIEW_TYPE, (leaf) => new MetaPanelView(leaf, this));
 
         // 拼音表预热（不阻塞启动）
@@ -6280,6 +6380,11 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             id: "open-panel",
             name: "打开 files-diy 面板（左侧栏）",
             callback: () => this.activateView(true),
+        });
+        this.addCommand({
+            id: "open-ai-panel",
+            name: "打开 AI · RAG 面板（左侧栏）",
+            callback: () => this.activateAiView(true),
         });
         this.addCommand({
             id: "open-meta-panel",
@@ -6386,9 +6491,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             this.registerEvent(this.app.workspace.on("file-open", syncCards));
             this.registerEvent(this.app.workspace.on("active-leaf-change", syncCards));
             this.registerEvent(this.app.workspace.on("layout-change", syncCards));
+            /* 记住 AI · RAG 标签页开没开着（手动关掉/拖走也能记到，不会下次启动又自己冒出来） */
+            this.registerEvent(this.app.workspace.on("layout-change", () => this.scheduleAiPanelStateSync()));
         }
 
         this.app.workspace.onLayoutReady(() => {
+            this._layoutReady = true;
             const af = this.app.workspace.getActiveFile && this.app.workspace.getActiveFile();
             if (af && af.extension === "md") this._metaTargetPath = af.path;
             /* 首次启动 / 升级后：开关开着、右侧栏还没有这个标签页、且开着 md 文章，就自动挂上去
@@ -6398,6 +6506,10 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
                 Promise.resolve(this.activateMetaView(true)).catch((e) => console.warn("[files-diy] 打开元数据面板失败", e));
             }
             this.scheduleNoteMetaRefresh();
+            /* AI · RAG 标签页：上次开着就恢复（独立字段，不跟整理页的 autoOpenPanel 绑在一起） */
+            if (this.settings.aiPanelOpen && !this.app.workspace.getLeavesOfType(RAG_VIEW_TYPE).length) {
+                Promise.resolve(this.activateAiView(false)).catch((e) => console.warn("[files-diy] 恢复 AI 面板失败", e));
+            }
             if (!this.settings.autoOpenPanel) return;
             if (this.app.workspace.getLeavesOfType(VIEW_TYPE).length) return;   // 布局里已有，Obsidian 自己恢复
             Promise.resolve(this.activateView(true)).catch((e) => console.warn("[files-diy] 打开面板失败", e));
@@ -6405,9 +6517,11 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
     }
 
     onunload() {
+        this._unloading = true;
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
         if (this._metaTimer) { window.clearTimeout(this._metaTimer); this._metaTimer = 0; }
         if (this._metaCardTimer) { window.clearTimeout(this._metaCardTimer); this._metaCardTimer = 0; }
+        if (this._aiOpenTimer) { window.clearTimeout(this._aiOpenTimer); this._aiOpenTimer = 0; }
         try { this.app.workspace.detachLeavesOfType(META_VIEW_TYPE); } catch (e) { }
         /* 还没落盘的「最近打开」别丢：卸载时补一次 */
         if (this._recentTimer) {
@@ -6419,7 +6533,22 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         if (this._tokenTimers) this._tokenTimers.clear();
         if (this._selfWrites) this._selfWrites.clear();
         this.app.workspace.detachLeavesOfType(VIEW_TYPE);
+        try { this.app.workspace.detachLeavesOfType(RAG_VIEW_TYPE); } catch (e) { }
         this.index = null;
+    }
+
+    /* AI · RAG 标签页开闭状态落盘（防抖 800ms；卸载途中不记账，免得把「开着」误写成「关了」） */
+    scheduleAiPanelStateSync() {
+        if (this._aiOpenTimer) window.clearTimeout(this._aiOpenTimer);
+        this._aiOpenTimer = window.setTimeout(() => {
+            this._aiOpenTimer = 0;
+            if (this._unloading || !this._layoutReady || !this.app || !this.app.workspace) return;
+            let open = false;
+            try { open = this.app.workspace.getLeavesOfType(RAG_VIEW_TYPE).length > 0; } catch (e) { }
+            if (!!this.settings.aiPanelOpen === open) return;
+            this.settings.aiPanelOpen = open;
+            Promise.resolve(this.saveSettings()).catch(() => { });
+        }, 800);
     }
 
     /* 「最近打开」记账：只存 path + 时间戳，最新的在前，最多 RECENT_MAX 条 ——
@@ -6654,13 +6783,15 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
     }
 
-    /* 打开 RAG 设置弹窗：面板开着就借面板的（保存后能顺手刷新结果区），否则直接弹 */
+    /* 打开 RAG 设置弹窗：AI · RAG 面板开着就借面板的（保存后能顺手刷新结果区），否则直接弹 */
     async openRagSettings() {
         try {
-            const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE) || [];
-            for (const l of leaves) {
-                const p = l && l.view && l.view.panel;
-                if (p && typeof p.openRagSettings === "function") return p.openRagSettings();
+            for (const t of [RAG_VIEW_TYPE, VIEW_TYPE]) {
+                const leaves = this.app.workspace.getLeavesOfType(t) || [];
+                for (const l of leaves) {
+                    const p = l && l.view && l.view.panel;
+                    if (p && typeof p.openRagSettings === "function") return p.openRagSettings();
+                }
             }
         } catch (e) { }
         const lib = await this.ragLib();
@@ -6782,6 +6913,13 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             const v = leaf.view;
             if (v && v.panel) v.panel.refresh();
         }
+        /* AI · RAG 面板只对齐顶栏状态（AI 开关之类），不打断正在进行的检索或已有结果 */
+        try {
+            for (const leaf of this.app.workspace.getLeavesOfType(RAG_VIEW_TYPE)) {
+                const v = leaf.view;
+                if (v && v.panel) v.panel.refresh();
+            }
+        } catch (e) { }
     }
 
     /* 打开（或聚焦）左侧栏里的面板。
@@ -6803,6 +6941,29 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             const cur = leaf.view && leaf.view.getViewType ? leaf.view.getViewType() : "";
             if (cur && cur !== VIEW_TYPE && cur !== "empty") return null;   // 被别的视图占着，不动它
             await leaf.setViewState({ type: VIEW_TYPE, active: true });
+        }
+        if (reveal !== false) ws.revealLeaf(leaf);
+        return leaf;
+    }
+
+    /* 打开（或聚焦）左侧栏里的 AI · RAG 面板（第二个标签页）。
+     * 和 activateView 同一套策略：ensureSideLeaf 优先、退路 getLeftLeaf(true)，
+     * 拿到非空 leaf 就放弃 —— 绝不吃掉「文件」「搜索」或别的插件视图。 */
+    async activateAiView(reveal) {
+        const ws = this.app.workspace;
+        let leaf = ws.getLeavesOfType(RAG_VIEW_TYPE)[0];
+        if (!leaf) {
+            if (typeof ws.ensureSideLeaf === "function") {
+                try {
+                    const l = await ws.ensureSideLeaf(RAG_VIEW_TYPE, "left", { active: true, reveal: reveal !== false });
+                    if (l) return l;
+                } catch (e) { /* 老版本没有这个方法，走下面的退路 */ }
+            }
+            leaf = ws.getLeftLeaf(true);
+            if (!leaf) return null;
+            const cur = leaf.view && leaf.view.getViewType ? leaf.view.getViewType() : "";
+            if (cur && cur !== RAG_VIEW_TYPE && cur !== "empty") return null;   // 被别的视图占着，不动它
+            await leaf.setViewState({ type: RAG_VIEW_TYPE, active: true });
         }
         if (reveal !== false) ws.revealLeaf(leaf);
         return leaf;
@@ -6968,6 +7129,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         if (!loaded.ragBaseDir || typeof loaded.ragBaseDir !== "string") loaded.ragBaseDir = "00-rag";
         if (!loaded.ragSettings || typeof loaded.ragSettings !== "object") loaded.ragSettings = null;
         if (typeof loaded.aiEnabled !== "boolean") loaded.aiEnabled = false;
+        if (typeof loaded.aiPanelOpen !== "boolean") loaded.aiPanelOpen = false;
         this.settings = loaded;
     }
 
@@ -6979,6 +7141,9 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
 module.exports = FilesDiyPlugin;
 /* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这些） */
 module.exports.FinderPanel = FinderPanel;
+module.exports.RagPanel = RagPanel;
+module.exports.RAG_VIEW_TYPE = RAG_VIEW_TYPE;
+module.exports.FilesDiyAiView = FilesDiyAiView;
 module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.openNoteFile = openNoteFile;
 module.exports.normalizeFreshness = normalizeFreshness;

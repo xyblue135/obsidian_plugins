@@ -89,6 +89,19 @@
     height: 15px;
 }
 
+/* 整理页搜索框右侧的 ✨ 入口：切到左侧栏的 AI · RAG 标签页 */
+.qf-panel .qf-head-ai {
+    flex: 0 0 auto;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+}
+
+.qf-panel .qf-head-ai:hover {
+    color: var(--interactive-accent);
+}
+
 /* ---------- 第二行：筛选条件（默认上锁 + 灰色） ---------- */
 
 .qf-panel .qf-filterrow {
@@ -1549,9 +1562,11 @@
 }
 
 /* ==========================================================================
-   RAG / AI 顶栏 + 检索结果 + 设置弹窗（4.8.0）
-   顶栏是最上面独立一行：和搜索框同格式的输入条 + RAG / AI / 设置三个按钮。
-   RAG 检索结果直接替换 .qf-body 里的目录树；面板全是直角，不给圆角。
+   AI · RAG 面板（4.9.0 拆成左侧栏第二个标签页）+ 设置弹窗
+   顶栏：和搜索框同格式的输入条 + RAG / AI / 设置三个按钮；
+   下面是常驻结果区（引导 / 检索中 / 命中卡片 / 错误）。
+   整理页（目录树）不再放这条，只在搜索框右侧留一个 ✨ 入口按钮。
+   面板全是直角，不给圆角。
    ========================================================================== */
 
 .qf-panel .qf-ragbar {
@@ -1639,7 +1654,7 @@
     white-space: nowrap;
 }
 
-.qf-body .qf-rag-back,
+.qf-body .qf-rag-clear,
 .qf-body .qf-rag-build-btn {
     flex: 0 0 auto;
     height: 24px;
@@ -1654,7 +1669,7 @@
     cursor: pointer;
 }
 
-.qf-body .qf-rag-back:hover,
+.qf-body .qf-rag-clear:hover,
 .qf-body .qf-rag-build-btn:hover {
     background: var(--background-modifier-hover);
 }
