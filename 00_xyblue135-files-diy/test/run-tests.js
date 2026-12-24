@@ -941,6 +941,25 @@ function textOf(el) {
         panel.input.value = "";
         panel.chips.find((c) => c.token === "@undone").el.dispatch("click");
         ok("锁定时点筛选按钮不生效（条件不变）", panel.input.value === "", JSON.stringify(panel.input.value));
+        /* 最近打开 / 最近完成不是筛选条件：不在筛选行里，锁着也照常能点 */
+        ok("布局：工具按钮（展开/折叠）在筛选行里、最近打开/最近完成在筛选行外",
+            panel.toolsEl && panel.toolsEl.parent === panel.filterRowEl &&
+            panel.recentEl && panel.recentEl.parent === panel.containerEl &&
+            panel.filterRowEl.children.indexOf(panel.recentEl) < 0,
+            "tools=" + (panel.toolsEl && panel.toolsEl.parent === panel.filterRowEl) +
+            " recentInFilterRow=" + (panel.filterRowEl.children.indexOf(panel.recentEl) >= 0));
+        ok("锁只作用于 8 个筛选条件（最近打开 / 最近完成 标记为不可锁）",
+            panel.chips.filter((c) => c.lockable === false).map((c) => c.token).join(",") === "@最近,@最近完成" &&
+            panel.chips.filter((c) => c.lockable !== false).length === PRESETS.length &&
+            panel.chips.find((c) => c.token === "@undone").el.attrs.tabindex === "-1" &&
+            panel.chips.find((c) => c.token === "@最近").el.attrs.tabindex !== "-1",
+            panel.chips.map((c) => c.token + (c.lockable === false ? ":free" : ":locked")).join(" "));
+        panel.chips.find((c) => c.token === "@最近").el.dispatch("click");
+        ok("锁定时点「最近打开」照常生效（不上锁、锁子状态不变）",
+            panel.input.value === "@最近" && panel.filterRowEl.hasClass("is-locked") && !panel.filterUnlocked,
+            JSON.stringify(panel.input.value));
+        panel.input.value = "";
+        panel.render();
         panel.lockBtn.dispatch("click");
         ok("点锁子解锁：行恢复可点、锁子切成 unlock",
             !panel.filterRowEl.hasClass("is-locked") && panel.filterRowEl.hasClass("is-unlocked") &&

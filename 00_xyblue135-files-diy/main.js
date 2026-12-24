@@ -2486,15 +2486,11 @@ class FinderPanel {
         });
         this.aiBtn.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); });
 
-        /* 树工具按钮（全部展开 / 全部折叠）：挪到筛选行里、锁子旁边，
-         * 搜索框那一行只留搜索与预留的 AI 按钮，干净一些。 */
-        const tools = (this.toolsEl = root.createDiv({ cls: "qf-tools" }));
-        this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
-        this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
-
-        /* 第二行：筛选条件（一键只看一项 + 最近打开/最近完成）。
+        /* 第二行：筛选条件（一键只看一项）。
          * 这一行平时是「上锁 + 灰掉」的：单点筛选很容易误触、又把树剪得只剩几条，
-         * 所以得先点锁子解锁。解锁状态只是面板内的临时状态，不写进 settings。 */
+         * 所以得先点锁子解锁。解锁状态只是面板内的临时状态，不写进 settings。
+         * 重要：只有「文章结构判断 / 文章内容判断」这两组条件被锁；
+         * 下面的「最近打开 / 最近完成」是使用记录入口，不是筛选条件，常驻可用。 */
         const filterRow = root.createDiv({ cls: "qf-filterrow" });
         this.filterRowEl = filterRow;
         this.lockBtn = filterRow.createEl("button", {
@@ -2511,8 +2507,15 @@ class FinderPanel {
 
         /* 常用命令：按「结构 / 内容」分两组，每组一行小标题（真正的分组在 renderPresets 里建） */
         this.presetsEl = filterRow.createDiv({ cls: "qf-presets" });
-        /* 第三组只有「最近打开 / 最近完成」。它不是体检条件，而是「我这几天在翻什么」。 */
-        this.recentEl = filterRow.createDiv({ cls: "qf-presets qf-presets-recent" });
+
+        /* 树工具按钮（全部展开 / 全部折叠）：压在筛选行最右边，不跟着锁子一起锁 */
+        const tools = (this.toolsEl = filterRow.createDiv({ cls: "qf-tools" }));
+        this.iconBtn(tools, "chevrons-down", "全部展开", () => this.expandAll(true));
+        this.iconBtn(tools, "chevrons-up", "全部折叠", () => this.expandAll(false));
+
+        /* 第三组只有「最近打开 / 最近完成」。它不是体检条件，而是「我这几天在翻什么」，
+         * 单独一行放在筛选行下面，不吃锁子的锁定态。 */
+        this.recentEl = root.createDiv({ cls: "qf-presets qf-presets-recent" });
         this.renderPresets();
         this.applyFilterLock();
 
@@ -2582,9 +2585,10 @@ class FinderPanel {
             try { obsidian_1.setIcon(this.lockBtn, locked ? "lock" : "unlock"); } catch (e) { }
         }
         /* 锁定态用 CSS 的 pointer-events: none 挡鼠标；键盘 Tab 再用 tabindex=-1 挡一下
-         *（不发 disabled 属性：免得太真机里 disabled+hover 样式互相打架） */
+         *（不发 disabled 属性：免得太真机里 disabled+hover 样式互相打架）。
+         * 只处理真正被锁的筛选条件（文章结构 / 文章内容两组）；最近打开 / 最近完成不锁。 */
         for (const c of this.chips || []) {
-            if (!c.el) continue;
+            if (!c.el || c.lockable === false) continue;
             try { c.el.setAttr ? c.el.setAttr("tabindex", locked ? "-1" : "0") : c.el.setAttribute("tabindex", locked ? "-1" : "0"); } catch (e) { }
         }
     }
@@ -2858,11 +2862,14 @@ class FinderPanel {
         const btn = box.createEl("button", { cls: "qf-chip", text: label });
         btn.dataset.token = token;
         btn.title = token + "\n" + hint + "\n（再点一次取消）";
+        /* 最近打开 / 最近完成 不算筛选条件：不受锁子约束，一直可点 */
+        const lockable = box !== this.recentEl;
         btn.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
-            this.guardFilterClick(token);
+            if (lockable) this.guardFilterClick(token);
+            else this.applyPreset(token);
         });
-        this.chips.push({ el: btn, token });
+        this.chips.push({ el: btn, token, lockable });
         return btn;
     }
 

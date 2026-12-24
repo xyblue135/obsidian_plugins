@@ -92,6 +92,9 @@
 /* ---------- 预留 AI / RAG 按钮（第一行搜索框右侧，暂不可用） ---------- */
 
 .qf-panel .qf-ai-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     flex: 0 0 auto;
     height: 28px;
     min-width: 34px;
@@ -101,7 +104,7 @@
     background: transparent;
     color: var(--text-faint);
     font-size: 10px;
-    line-height: 26px;
+    line-height: 1;
     letter-spacing: 0.04em;
     box-shadow: none;
     cursor: default;
@@ -123,14 +126,16 @@
     border-bottom: 1px solid var(--background-modifier-border);
 }
 
-/* 锁子按钮：常驻在筛选行左侧。锁着 = 灰、可点（点了解锁）；解锁 = 正常色 */
+/* 锁子按钮：常驻在筛选行左侧。锁着 = 灰、可点（点了解锁）；解锁 = 正常色。
+ * 高度跟第一组小标题对齐（presets 顶部 padding 3px + 标题 12px），别浮在行顶。 */
 .qf-panel .qf-lock-btn {
     display: flex;
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
     width: 26px;
-    height: 26px;
+    height: 22px;
+    margin-top: 2px;
     padding: 0;
     border: none;
     border-radius: 0;
@@ -167,21 +172,22 @@
     75% { transform: translateX(2px); }
 }
 
-/* 锁定：整行压暗、不接收点击；解锁：恢复 */
+/* 锁定：只压筛选条件那两组（.qf-filterrow 里就一个 .qf-presets）；
+ * 「最近打开 / 最近完成」是筛选行下面单独一块，不在这个选择器里，永远可点。
+ * 这里故意**不写** pointer-events: none：锁定时点到条件按钮要让事件真的落到 chip 上，
+ * guardFilterClick 才能抖一下锁子提示「先解锁」（真机里 pointer-events 一关就没反馈了）。 */
 .qf-panel .qf-filterrow.is-locked .qf-presets {
     opacity: 0.45;
-    pointer-events: none;
     user-select: none;
     filter: grayscale(1);
 }
 
-.qf-panel .qf-filterrow.is-locked .qf-chip {
+.qf-panel .qf-filterrow.is-locked .qf-presets .qf-chip {
     cursor: not-allowed;
-}
-
-.qf-panel .qf-filterrow.is-unlocked .qf-presets {
-    opacity: 1;
-    pointer-events: auto;
+    /* 锁定态不要 hover 增亮，看着才像「现在点不动」 */
+    background: var(--background-secondary);
+    color: var(--text-muted);
+    border-color: var(--background-modifier-border);
 }
 
 /* ---------- 常用命令条（搜索框下一排小按钮） ---------- */
@@ -192,21 +198,21 @@
     align-items: stretch;
     gap: 9px;
     padding: 3px 8px 8px;
-    flex: 1 1 auto;
-    min-width: 0;
+    flex: 0 0 auto;
     border-bottom: none;
 }
 
-/* 筛选行（第二行）里：锁子左边常驻，右边装条件下拉；工具按钮压在末尾 */
-.qf-panel .qf-filterrow > .qf-presets,
-.qf-panel .qf-filterrow > .qf-presets-recent {
+/* 筛选行（第二行）里：锁子左边常驻，中间装条件（占满剩下宽度），工具按钮压在末尾。
+ * 只有横向 flex 才让条件块 flex:1 —— .qf-presets 在根容器（纵向 flex）里必须 0 0 auto，
+ * 否则会被纵向拉伸，把目录树顶下去。 */
+.qf-panel .qf-filterrow > .qf-presets {
     flex: 1 1 auto;
     min-width: 0;
 }
 
 .qf-panel .qf-filterrow > .qf-tools {
     flex: 0 0 auto;
-    padding-top: 3px;
+    padding: 2px 4px 0 2px;
 }
 
 /* 一组 = 一行小标题 + 一排按钮。组和组之间靠 gap 拉开，再画一条极淡的线，
@@ -253,6 +259,11 @@
     padding: 9px 8px 7px;
     border-top: 1px solid var(--background-modifier-border);
     border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* 筛选行自带一条下边线，紧跟着的最近打开/最近完成别再画一条，免得变成 2px 粗线 */
+.qf-panel .qf-filterrow + .qf-presets-recent {
+    border-top: none;
 }
 
 /* 最近打开比上面那排条件稍微显眼：它是唯一带「记录」含义的入口 */
@@ -815,11 +826,19 @@
 }
 
 .qf-modal .qf-filterrow {
-    padding-left: 6px;
+    padding-left: 2px;
 }
 
 .qf-modal .qf-presets {
     padding: 0 14px 10px;
+}
+
+.qf-modal .qf-filterrow > .qf-presets {
+    padding: 2px 8px 10px 2px;
+}
+
+.qf-modal .qf-filterrow > .qf-tools {
+    padding: 2px 6px 0 2px;
 }
 
 .qf-modal .qf-hitbar {
