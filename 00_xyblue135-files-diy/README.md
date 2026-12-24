@@ -220,7 +220,7 @@
 - **增量构建**：按文章内容 hash 判断哪些篇要重算；篇内再按块文本 hash 复用旧向量（跨篇同文本也能复用）。只改一篇文章只重算它自己的块；什么都没改则 0 嵌入、秒回
 - **索引与设置不一致**：`RagSettingsModal` 保存后（或没点「保存并更新索引」）当前索引的 `settingsHash` 与设置对不上时，结果区顶部会提示「索引是按旧的 RAG 设置建立的」并给「重建索引」按钮
 - **没有索引**：首次检索会显示「RAG 索引还没有建立」+ 「建立索引」按钮（带进度），建完自动重跑这次检索；也可以从命令面板跑 `RAG：建立 / 更新本地检索索引（ONNX，离线）`，或离线预建：`node tools/rag-build.js --threads 4 --batch 8`
-- **线程**：4 核及以上用 4 线程，否则 1 线程；多线程初始化失败自动退回单线程并记住。实测 4 线程比 8 线程快（8 线程反而回退）
+- **线程**：4 核及以上先试 4 线程，否则 1 线程；多线程初始化失败自动退回单线程并记住。实测 Node 离线 4 线程比 8 线程快（8 线程反而回退）；**Obsidian 渲染进程里线程化 wasm 的 Worker 起不来（`file://` 的 mjs 不能被 `app://obsidian.md` 的页面当 Worker 加载），会自动退回单线程**——真机实测单线程预热后检索约 40ms、含一次增量更新的首次检索约 2.4s，日常够用
 - **结果区**：每篇一张卡片（标题 / 相对路径 / 命中块与片段，点卡片打开笔记并记入「最近打开」）；输入条下面的搜索框 / 筛选条件一碰就自动退出 RAG 结果回到目录树
 
 ### RAG 设置（索引哪些元数据）
@@ -668,7 +668,7 @@
 
 ## 离线回归
 
-`node test/run-tests.js`（不开 Obsidian、不联网，602 项；其中 11 项为真库数据漂移的既有基线，其余全过）：
+`node test/run-tests.js`（不开 Obsidian、不联网，606 项；其中 11 项为真库数据漂移的既有基线，其余全过）：
 
 - 索引构建 771 篇
 - 拼音唯一片段 Top1 81.7% / Top5 97.6%
@@ -723,7 +723,8 @@
 - **本地离线 RAG 引擎**（`lib/rag.js`，UMD）：正文按 `##`~`####` 切块（围栏内不切，800 字 / 重叠 80 / 每篇最多 2 块）+ 每篇 1 个元数据块；BM25（中文 unigram+bigram + ASCII 词）与 `bge-small-zh-v1.5` 量化 ONNX（512 维，CLS pooling + L2）两路召回，RRF(k=60) 融合取 topK（默认 8）。索引在库根 `00-rag/index/{manifest.json, chunks.json, vectors.f32}`，按文章与块 hash 增量构建；设置变化后 `search()` 返回 `stale:true` 提示重建。ONNX 线程可配（4 线程最快，8 线程回退；探测失败退回 1 线程）。
 - **RAG 设置弹窗**：14 个元数据字段逐项选扫描模式（`status` / `visibility` / `AI_freshness` 的跳过·都看·只看某值；`updated` / `AI_last_verified` 的跳过·都看·最近 N 天；`AI_technical_depth` 的自定义范围；其余字段看 / 不看）+ topK；填错拦截提示；「保存」/「保存并更新索引」。设置页新增 RAG 小节（打开 RAG 设置 / 更新索引 / RAG 目录 `ragBaseDir`）。
 - **命令与工具**：命令面板 `RAG：建立 / 更新本地检索索引（ONNX，离线）`；离线预建脚本 `tools/rag-build.js`（`--threads` / `--batch` / `--force` / `--base`）。
-- **测试**：`run-tests.js` 新增第 23 节（81 条，含真库索引校验与真实检索）；总 602 项，591 通过，余 11 条为既有真库数据漂移。`styles.css` 增加 RAG 条 / 结果卡 / 设置弹窗样式并删除旧 AI 占位按钮样式。
+- **真机 Electron 实测（2026-12-25，Obsidian 1.16.2 / Electron 39）**：修掉一处真实 bug —— Obsidian 渲染进程存在全局 `module`（插件 main.js 的模块对象），UMD 原来据此走 CJS 分支把引擎写进 `module.exports`，导致 `<script>` 载入后 `window.FILES_DIY_RAG` 恒为空、RAG 条一直提示加载失败。改为「宿主 `module.exports` 非空时不覆盖、只挂 `window.FILES_DIY_RAG`」后真机通：真库检索返回 8 篇、首条命中正确，`new Function` 加载 ONNX 运行时不受限（页面 CSP 只约束 style-src），`require('fs')` 在渲染进程可用；线程探测失败按设计退回单线程。
+- **测试**：`run-tests.js` 新增第 23 节（83 条，含真库索引校验、真实检索与「渲染进程已有全局 module 时 `<script>` 载入仍能挂 window.FILES_DIY_RAG」回归）；总 606 项，595 通过，余 11 条为既有真库数据漂移。`styles.css` 增加 RAG 条 / 结果卡 / 设置弹窗样式并删除旧 AI 占位按钮样式。
 
 ## 4.7.1（2026-12-25）修锁子范围与两行排版
 

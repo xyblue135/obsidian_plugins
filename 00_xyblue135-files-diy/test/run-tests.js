@@ -3527,6 +3527,23 @@ function textOf(el) {
         const libLoaded = await P.ensureRagLib(app, "plugins/00_xyblue135-files-diy");
         ok("ensureRagLib 在 Node 侧能加载 lib/rag.js（RagEngine / FIELD_KEYS）",
             !!libLoaded && typeof libLoaded.RagEngine === "function" && libLoaded.FIELD_KEYS.length === 14, "");
+
+        /* Obsidian 渲染进程里全局 module 是插件 main.js 的模块对象（非空）：<script> 载入时
+         * 不能把它覆盖掉，必须把引擎挂到 window.FILES_DIY_RAG（2026-12-25 真机踩过） */
+        (function () {
+            const vm = require("vm");
+            const pathMod = require("path");
+            const code = fs.readFileSync(pathMod.join(__dirname, "..", "lib", "rag.js"), "utf8");
+            const win = {};
+            const hostExports = { FilesDiyPlugin: function FakePlugin() { } };
+            const sandbox = { window: win, module: { exports: hostExports }, console: console };
+            sandbox.globalThis = sandbox;
+            vm.runInNewContext(code, sandbox, { filename: "lib/rag.js" });
+            ok("lib/rag.js 以 <script> 载入（渲染进程已有全局 module）：挂 window.FILES_DIY_RAG 且不覆盖宿主 module.exports",
+                !!(win.FILES_DIY_RAG && typeof win.FILES_DIY_RAG.RagEngine === "function") &&
+                sandbox.module.exports === hostExports && !hostExports.RagEngine,
+                "keys=" + Object.keys(win.FILES_DIY_RAG || {}).length);
+        })();
         const gm = panel.openRagSettings();
         ok("面板「设置」按钮：打开 RAG 设置弹窗（14 个字段行）",
             !!gm && typeof gm.open === "function" && gm.rows && gm.rows.length === 14, gm && gm.rows && gm.rows.length);

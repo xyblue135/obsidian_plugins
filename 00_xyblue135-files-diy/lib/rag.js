@@ -13,9 +13,16 @@
  *   - Obsidian 左侧栏：<script src=getResourcePath(".../lib/rag.js")> 挂 window.FILES_DIY_RAG
  */
 (function (root, factory) {
-    if (typeof module === "object" && module.exports) module.exports = factory();
-    else root.FILES_DIY_RAG = factory();
-})(typeof window !== "undefined" ? window : this, function () {
+    var api = factory();
+    var cjs = typeof module === "object" && module && module.exports;
+    /* Node require：module.exports 是全新的空对象（或已经装过本引擎）才写；
+     * Obsidian 渲染进程里全局 module 是插件 main.js 的模块对象，不能覆盖它，
+     * 这种 <script> 载入场景只挂到 window.FILES_DIY_RAG。 */
+    if (cjs && (typeof module.exports !== "object" || !Object.keys(module.exports).length || module.exports.RagEngine)) {
+        module.exports = api;
+    }
+    try { if (root && root !== module.exports) root.FILES_DIY_RAG = api; } catch (e) { }
+})(typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this), function () {
     "use strict";
 
     const RAG_VERSION = 1;
