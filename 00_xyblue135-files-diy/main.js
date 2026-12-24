@@ -3329,7 +3329,7 @@ class FinderPanel {
             if (noIdx) {
                 box.createDiv({
                     cls: "qf-rag-error-sub",
-                    text: "首次使用需要把白名单内的文章切块，并跑一遍本地 ONNX 向量化（只跑一次；之后改文章只增量更新）。",
+                    text: "首次使用需要把白名单内的文章切块并本地向量化（只跑一次，之后只增量更新）。Obsidian 内只能单线程，全库首建约 20~35 分钟；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（约 10 分钟）再回来重试。",
                 });
                 const mk = box.createEl("button", { cls: "qf-rag-build-btn mod-cta", text: "建立索引" });
                 mk.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
@@ -5767,7 +5767,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
             .addButton((b) => b.setButtonText("打开 RAG 设置").onClick(() => this.plugin.openRagSettings()));
         new obsidian_1.Setting(containerEl)
             .setName("建立 / 更新 RAG 索引")
-            .setDesc("按当前 RAG 设置把白名单内的文章增量更新一遍：没变的文章 / 文本块直接复用旧向量，只算新增或改过的块。首次全库建索引需要几分钟（有进度提示）。")
+            .setDesc("按当前 RAG 设置把白名单内的文章增量更新一遍：没变的文章 / 文本块直接复用旧向量，只算新增或改过的块。Obsidian 渲染进程只能单线程，全库首次建索引约 20~35 分钟（有进度提示）；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（本机约 10 分钟），再回来点更新。")
             .addButton((b) => b.setButtonText("更新索引").onClick(() => this.plugin.ragRebuildFromCommand().catch((e) => new obsidian_1.Notice("RAG 索引失败：" + ((e && e.message) || e)))));
         new obsidian_1.Setting(containerEl)
             .setName("RAG 目录（相对库根）")
