@@ -24,12 +24,88 @@
 }
 
 .xy-nav-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     font-size: 12px;
     color: var(--text-muted);
     background: var(--background-secondary);
     border-radius: 10px;
     padding: 2px 10px;
     white-space: nowrap;
+}
+
+/* 口径说明角标：hover（或键盘聚焦）时在下方弹出说明浮层 */
+.xy-nav-info {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 13px;
+    height: 13px;
+    margin-left: 4px;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--text-muted);
+    opacity: 0.7;
+    cursor: help;
+    vertical-align: middle;
+    user-select: none;
+}
+
+.xy-nav-info:hover,
+.xy-nav-info:focus {
+    opacity: 1;
+}
+
+.xy-nav-info::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 7px);
+    left: -8px;
+    right: auto;
+    width: 300px;
+    max-width: 70vw;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-primary);
+    color: var(--text-normal);
+    font-size: 11.5px;
+    font-weight: 400;
+    line-height: 1.6;
+    letter-spacing: 0;
+    text-align: left;
+    white-space: pre-line;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    z-index: 99;
+}
+
+.xy-nav-info:hover::after,
+.xy-nav-info:focus::after {
+    opacity: 1;
+    visibility: visible;
+}
+
+/* 工具行最右的角标改为向左展开，避免超出面板右边缘 */
+.xy-nav-tools .xy-nav-info::after {
+    left: auto;
+    right: -4px;
+}
+
+.xy-nav-tools-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--background-modifier-border);
+    margin: 0 2px;
 }
 
 .xy-nav-bar-right {
@@ -85,13 +161,132 @@
     color: var(--text-faint);
 }
 
-.xy-nav-layout-btn {
+.xy-nav-tools {
     margin-left: auto;
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.xy-nav-tool-btn {
+    font-size: 12px;
+    padding: 3px 10px;
 }
 
 .xy-nav-chart {
     flex: 1 1 auto;
     min-height: 420px;
+    overflow: auto;
+    position: relative;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
+    background: var(--background-primary);
+}
+
+/* ---------- 平铺矩形树图：方向块 → 小组分区 → 技能块，一次性绝对定位铺开 ---------- */
+.xy-nav-canvas {
+    position: relative;
+}
+
+.xy-nav-tk {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1.5px solid;
+    border-radius: 5px;
+}
+
+.xy-nav-tk-badge {
+    position: absolute;
+    z-index: 3;
+    pointer-events: auto;
+    cursor: var(--cursor, pointer);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 650;
+    line-height: 1.35;
+    padding: 2px 9px;
+    border-radius: 4px;
+    white-space: nowrap;
+    user-select: none;
+}
+
+.xy-nav-badge-sub {
+    font-size: 10.5px;
+    font-weight: 400;
+    opacity: 0.85;
+}
+
+.xy-nav-grp {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid;
+    border-radius: 4px;
+}
+
+.xy-nav-grp-badge {
+    position: absolute;
+    z-index: 4;
+    pointer-events: auto;
+    cursor: var(--cursor, pointer);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    padding: 1px 7px;
+    border-radius: 3px;
+    border: 1px solid;
+    white-space: nowrap;
+    user-select: none;
+}
+
+.xy-nav-cl {
+    position: absolute;
+    z-index: 2;
+    pointer-events: auto;
+    cursor: var(--cursor, pointer);
+    box-sizing: border-box;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 2px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    overflow: hidden;
+    padding: 2px 3px;
+    white-space: nowrap;
+    user-select: none;
+}
+
+.xy-nav-cl-line {
+    display: block;
+    white-space: pre;
+}
+
+.xy-nav-cl:hover {
+    outline: 2px solid var(--text-normal);
+    outline-offset: -2px;
+}
+
+.xy-nav-cl-learn {
+    border-style: dashed;
+    border-width: 1px;
+}
+
+.xy-nav-cl.is-sel {
+    outline: 2.5px solid var(--background-primary);
+    outline-offset: -3.5px;
+}
+
+.xy-nav-tk-badge.is-sel,
+.xy-nav-grp-badge.is-sel {
+    outline: 2px solid var(--text-normal);
+    outline-offset: 1px;
 }
 
 /* 图表（左）+ 常驻详情栏（右）双栏布局；窄面板自动回落为上下堆叠 */
@@ -218,4 +413,73 @@
 .xy-nav-hint {
     color: var(--text-faint);
     font-size: 12px;
+}
+
+.xy-nav-empty {
+    padding: 36px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.xy-nav-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    margin-right: 6px;
+    flex: none;
+    vertical-align: middle;
+}
+
+/* ---------- 导出文章精简内容：下拉勾选面板 ---------- */
+.xy-nav-export-wrap {
+    position: relative;
+    display: inline-block;
+}
+
+.xy-nav-pop {
+    display: none;
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    z-index: 50;
+    min-width: 170px;
+    padding: 8px 10px;
+    background: var(--background-primary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+    flex-direction: column;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.xy-nav-pop.is-open {
+    display: flex;
+}
+
+.xy-nav-pop-title {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.xy-nav-pop-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-normal);
+    cursor: pointer;
+    padding: 1px 0;
+}
+
+.xy-nav-pop-item input {
+    margin: 0;
+}
+
+.xy-nav-pop-go {
+    margin-top: 3px;
+    align-self: flex-end;
+    padding: 2px 14px;
 }
