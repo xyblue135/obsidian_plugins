@@ -7,7 +7,10 @@
  *       - ↑↓ 选择，Enter 当前标签打开，Ctrl+Enter 新标签，Shift+Enter 分屏，Alt+C 复制路径
  *       元数据读自每篇的 files/metadata.json（2026-12-22 起文章 md 无 frontmatter），索引首次打开面板时惰性构建。
  *       左侧栏两个标签页（4.9.0）：整理页（目录树 / 筛选 / 格式校验）与 AI · RAG 页
- *       （本地离线检索，4.8.0 引擎：ONNX 向量 + BM25，模型与索引在库根 00-rag/）。
+ *       （本地离线检索，4.8.0 引擎：ONNX 向量 + BM25，模型与索引在库根 00-rag/；
+ *        4.18.0 起顶栏 AI 按钮接上本机 Ollama /api/chat：检索命中片段 → 本地模型作答，[n] 引用对应卡片；
+ *        4.19.0 顶栏改三行：搜索框一行 / RAG 行（RAG 开关·重建RAG·齿轮）/ AI 行（AI 开关），
+ *        开关带绿红连通性指示灯，RAG 关掉或未就绪时回车直接走纯 AI（不查笔记））。
  *       拼音表由 lib/pinyin.js 提供（GB2312 一级字库 + 库内实际用字，pypinyin 数据生成）。
  */
 "use strict";
@@ -51,7 +54,7 @@ const DEFAULT_SETTINGS = {
      * 三项都只出现在第二行（2026-12-09 起，哪怕只剩一个日期也不再挤回第一行）。 */
     showAiTitle: false,         // AI_title：全部候选标题（《A》《B》），与笔记名重复的那个跳过
     showAiTags: false,          // AI_tags（最多 2 个）
-    showUpdated: false,         // updated 时间戳
+    showCreated: false,         // created 时间戳
     /* 「让 AI 建议目录」弹窗里，结构文本要不要带已有文章名。
      * 默认**关**：只给目录（约 4.4 KB）就够判断大类，题目量上千后带标题要 25 KB 以上，
      * 纯浪费 token；需要更准的时候在弹窗里勾一下就行。 */
@@ -91,12 +94,40 @@ const DEFAULT_SETTINGS = {
      *   00-rag/index/                      manifest.json / chunks.json / vectors.f32
      * ragSettings：null = 用 lib/rag.js 的默认设置（14 个字段都看、不限范围）；
      *              在「RAG 设置」弹窗里改过后存完整对象（结构见 lib/rag.js normalizeRagSettings）。
-     * aiEnabled：AI 面板顶栏 AI 按钮的启停状态（持久化）；AI 问答接口地址尚未接入，仅记录状态。
-     * aiPanelOpen：左侧栏 AI · RAG 标签页当前是否开着（记住，下次启动恢复；与整理页 autoOpenPanel 独立）。 */
+     * aiEnabled：AI 问答开关（4.18.0 起真的接通了：打开后先本地 RAG 检索，再把命中的片段
+     *            交给本机 Ollama 的 /api/chat 作答；关掉只做本地 RAG 检索）；红框（服务不通）时开不起来。
+     * ragEnabled：RAG 开关（4.19.0，默认 true）；关掉或 RAG 红框时回车不查笔记，AI 连通就直接凭知识答。
+     * aiPanelOpen：左侧栏 AI · RAG 标签页当前是否开着（记住，下次启动恢复；与整理页 autoOpenPanel 独立）。
+     * ---- AI 问答（本地 Ollama，4.18.0）----
+     * aiBaseUrl / aiModel / aiThink / aiNumCtx / aiMaxTokens / aiContextNotes / aiContextChars /
+     * aiPromptRag / aiPromptPlain（4.20.0 起可在设置里覆盖两段 system 提示词，空串 = 用内置默认）
+     * 见 normalizeAiSettings；面板与设置页共用这几项。 */
     ragBaseDir: "00-rag",
     ragSettings: null,
+    ragEnabled: true,           // RAG 开关（4.19.0 顶栏，默认开）：关掉后回车不查笔记（AI 开着直接凭知识答）
     aiEnabled: false,
     aiPanelOpen: false,
+    aiBaseUrl: "http://127.0.0.1:11434",
+    aiModel: "qwen3:8b",
+    aiThink: false,             // qwen3 系会先输出一段思考过程（慢 5~10 倍），默认关
+    aiNumCtx: 8192,             // 8GB 显存上 qwen3:8b 的合适上下文；再大会溢出到内存变慢
+    aiMaxTokens: 700,           // 回答最多生成多少 token（num_predict）
+    aiContextNotes: 5,          // 最多喂给模型几篇文章的片段
+    aiContextChars: 5000,       // 喂给模型的片段总字数上限（约 3500 token）
+    aiPromptRag: "",            // 4.20.0 自定义 system 提示词（查笔记问答）；空 = 用内置默认
+    aiPromptPlain: "",          // 4.20.0 自定义 system 提示词（不查笔记的纯 AI）；空 = 用内置默认
+    aiStream: false,            // 4.21.0 流式输出开关（顶栏 AI 行「流式」，默认关）；开了逐字显示回答
+    aiUseMeta: true,            // 4.21.0 元数据读取总开关（顶栏 AI 行「元数据」，默认开）；关掉后 AI 不读 metadata.json 的元数据块
+
+    /* ---- GitHub 备份（4.23.0）----
+     * 把白名单目录整个快照强制推送到 GitHub 私有仓（默认 git@github.com:xyblue135/obsidian_data.git）。
+     * 调本机 git + 已配好的 SSH key，不存 token；git 目录在库根 .git-backup（不在白名单、不进索引）。
+     * gitBackupLastAt = 上次备份时间（ms，0 = 没备份过）；LastOk / LastMsg 记上次结果给设置页状态行用。 */
+    gitBackupRepo: "git@github.com:xyblue135/obsidian_data.git",
+    gitBackupBigFileMB: 5,      // 推送前扫大文件的阈值（MB）：有就弹框列清单让你确认
+    gitBackupLastAt: 0,
+    gitBackupLastOk: true,
+    gitBackupLastMsg: "",
 };
 
 /* ---------------- 拼音表 ---------------- */
@@ -323,6 +354,7 @@ const PRESET_GROUPS = [
             { label: "键值格式校验", token: "@格式", hint: "元数据 14 键的键值格式校验：正则 / 类型 / 枚举 / 字数不达标（纯本地校验，不调用 AI）" },
             { label: "名字格式", token: "@名字", hint: "文章结构不合约定（库里是「分类 / 名字 / 名字.md」）：md 文件名 / 所在目录名不能含空格、# % [ ] | ^ 等保留字符，不能以 . 开头/结尾，过长（>60 字）也不算合规。只管结构兼容性，不改名" },
             { label: "异名", token: "@异名", hint: "文件名 ≠ 所在文件夹名（库里约定是「名字/名字.md」，对不上多半是放错了）" },
+            { label: "孤儿附件", token: "@孤儿附件", hint: "文章 files/ 里有没被任何白名单文章 md 引用的附件（![](...) / [[...]] / src / href 都算引用）。只报告 + 筛出对应的文章；右键该行「打开文件夹目录」去处理。首次点会先扫一遍，可能要等半秒" },
         ],
     },
     {
@@ -398,7 +430,7 @@ function fmtDate(ms) {
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
-/* 完整时间（本地时区，精确到秒）：元数据面板的更新时间 / 复检时间用这个，
+/* 完整时间（本地时区，精确到秒）：元数据面板的创建时间 / 复检时间用这个，
  * 不拿 ISO 原串也不精简到只剩日期 —— 差几个小时的那批文章要能一眼看出先生后生。 */
 function fmtDateTime(ms) {
     if (!ms) return "";
@@ -649,12 +681,12 @@ async function writeMetadataFile(vault, notePath, data) {
 
 /* 元数据模板：14 键，写进 同目录/files/metadata.json（2026-12-22 起文章 md 不再带 frontmatter）。
  * 4 个工作流键 + 10 个 AI 键。AI 键一律 null，等 AI 生成逐个填；
- * 不再写 created：库里时间口径统一用 updated（ISO 8601），多一个 created 只会两边打架。
+ * 时间口径统一用 created（ISO 8601 创建时间；旧键 updated 已彻底移除）。
  * NOTE_TEMPLATE_KEYS 保留成文本形态，只是给设置页展示模板（schema 2 的结构见 README）。 */
 const NOTE_TEMPLATE_KEYS = [
     "status: 未完成",
     "visibility: 私密",
-    "updated: {{timestamp}}",
+    "created: {{timestamp}}",
     "token_count: 0",
     "AI_last_verified:",
     "AI_title:",
@@ -673,7 +705,7 @@ function newNoteMetadata(now) {
     return {
         status: "未完成",
         visibility: "私密",
-        updated: isoOf(now),
+        created: isoOf(now),
         token_count: 0,
         AI_last_verified: null,
         AI_title: null,
@@ -808,7 +840,7 @@ function canonicalMeta(raw) {
     const out = {
         status: normalizeStatus(src.status) || str(src.status) || "",
         visibility: normalizeVisibility(src.visibility) || str(src.visibility) || "",
-        updated: stamp(src.updated),
+        created: stamp(src.created),
         token_count: numOr(src.token_count, 0),
         AI_last_verified: stamp(src.AI_last_verified),
         AI_title: titles.length ? titles : null,
@@ -858,7 +890,7 @@ function missingMeta(item) {
 
 /* 14 键（2026-12-22 起存于 files/metadata.json）：4 个工作流键 + 10 个 AI 键，顺序与新建笔记模板一致 */
 const FORMAT_KEYS = [
-    "status", "visibility", "updated", "token_count",
+    "status", "visibility", "created", "token_count",
     "AI_last_verified", "AI_title", "AI_tags", "AI_freshness", "AI_technical_depth",
     "AI_freshness_note", "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
 ];
@@ -896,7 +928,7 @@ const FORMAT_RULES = {
         target: "开放 / 私密",
         check: (v) => (/^(开放|私密)$/.test(String(v).trim()) ? "" : "只能是 开放 或 私密"),
     },
-    updated: {
+    created: {
         target: "ISO 8601（+08:00）",
         check: (v) => (isIsoStamp(v) ? "" : "要 ISO 8601，如 2026-12-22T21:43:52.000+08:00"),
     },
@@ -1136,6 +1168,107 @@ function pathNameIssues(rel, roots) {
     return out;
 }
 
+/* ---------------- 孤儿附件（4.17.0） ----------------
+ * 孤儿附件 = 某篇文章 files/ 里放着、但没有任何白名单 md 引用的文件（图片 / pdf / 压缩包…）。
+ * 引用按文本匹配：Markdown 链接与图片 `![](...)` / `[](...)`、Wiki 链接 `[[...]]` / `![[...]]`、
+ * HTML `src` / `href`、引用式链接定义 `[id]: path`。只比对文件名（去目录、URL 解码、忽略大小写）。
+ * 只扫描白名单 md 的正文与白名单内 files/ 下的文件；只报告 + 可筛选，不删不改。 */
+
+function addAttachmentRef(raw, refs) {
+    let t = String(raw == null ? "" : raw).trim();
+    if (!t) return;
+    if (t.length > 1 && t.charAt(0) === "<" && t.charAt(t.length - 1) === ">") t = t.slice(1, -1);
+    t = t.replace(/[?#].*$/, "").replace(/\\/g, "/");
+    if (!t) return;
+    let dec = t;
+    try { dec = decodeURIComponent(t); } catch (e) { }
+    for (const s of [t, dec]) {
+        const b = s.replace(/^.*\//, "").trim();
+        if (b) refs.add(b.toLowerCase());
+    }
+}
+
+/* 把一段 md 正文里出现的所有链接目标收进 refs（小写文件名集合） */
+function collectAttachmentRefsInto(text, refs) {
+    const s = String(text == null ? "" : text);
+    if (!s) return refs;
+    let m;
+    const wiki = /\[\[([^\]\n]+)\]\]/g;
+    while ((m = wiki.exec(s))) {
+        let inner = m[1].split("|")[0];
+        const h = inner.indexOf("#");
+        if (h >= 0) inner = inner.slice(0, h);
+        addAttachmentRef(inner, refs);
+    }
+    const md = /\]\(\s*(?:<([^>\n]+)>|([^)\s\n]+))/g;
+    while ((m = md.exec(s))) addAttachmentRef(m[1] || m[2], refs);
+    const html = /(?:src|href)\s*=\s*["']([^"'\n]+)["']/gi;
+    while ((m = html.exec(s))) addAttachmentRef(m[1], refs);
+    const refDef = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(\S+)/gm;
+    while ((m = refDef.exec(s))) addAttachmentRef(m[1], refs);
+    return refs;
+}
+
+function attachmentRefsFromTexts(texts) {
+    const refs = new Set();
+    for (const t of texts || []) collectAttachmentRefsInto(t, refs);
+    return refs;
+}
+
+/* 从「全部文件列表 + 白名单 md 正文列表」算出孤儿附件。
+ * files 是 vault.getFiles() 风格（{ path, stat? }，md 会被跳过）；
+ * mdTexts 是白名单 md 的正文，只用来收集引用名。
+ * 返回 { total, attachments, refs, orphans, byDir }：
+ *   orphan = { path, ownerDir, name, relInFiles, size }
+ *   byDir: ownerDir -> [orphan...] */
+function scanOrphansFromData(files, mdTexts, roots) {
+    const wl = normalizeWhitelist(roots);
+    const refs = attachmentRefsFromTexts(mdTexts);
+    const attachments = [];
+    const seen = new Set();
+    for (const f of files || []) {
+        const p = String((f && f.path) || "").replace(/\\/g, "/");
+        if (!p || seen.has(p) || /\.md$/i.test(p)) continue;
+        if (!pathInWhitelist(p, wl)) continue;
+        const segs = p.split("/");
+        if (segs.some((s) => s === ".obsidian" || s === ".git")) continue;
+        let fi = -1;
+        for (let i = segs.length - 2; i >= 1; i--) if (segs[i] === "files") { fi = i; break; }
+        if (fi < 0) continue;
+        const name = segs[segs.length - 1];
+        if (!name || name.charAt(0) === ".") continue;
+        if (fi === segs.length - 2 && name === META_FILE) continue;
+        const ownerDir = segs.slice(0, fi).join("/");
+        if (!ownerDir) continue;
+        seen.add(p);
+        attachments.push({
+            path: p,
+            ownerDir,
+            name,
+            relInFiles: segs.slice(fi + 1).join("/"),
+            size: Number(f && f.stat && f.stat.size) || 0,
+        });
+    }
+    const orphans = [];
+    const byDir = new Map();
+    for (const a of attachments) {
+        if (refs.has(a.name.toLowerCase())) continue;
+        orphans.push(a);
+        if (!byDir.has(a.ownerDir)) byDir.set(a.ownerDir, []);
+        byDir.get(a.ownerDir).push(a);
+    }
+    return { total: attachments.length, attachments, refs, orphans, byDir };
+}
+
+/* 附件大小展示（报告里用）：0 或未知就不写 */
+function fmtFileSize(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return "";
+    if (v < 1024) return v + " B";
+    if (v < 1024 * 1024) return Math.round(v / 1024) + " KB";
+    return (v / 1048576).toFixed(1) + " MB";
+}
+
 /* ---------------- Token 统计（原 char-count-updater 并入） ----------------
  * 口径与原插件逐字一致，避免存量值跳变：
  *   正文 = 去掉 frontmatter（2026-12-22 起 md 本就没有了，坏数据兜底）后 replace(/\r\n/g, "\n")，再逐码点数字符；
@@ -1189,7 +1322,7 @@ function tokenCountOfContent(content, opts) {
 const SORTERS = {
     depth: (a, b) => (b.item.depth || 0) - (a.item.depth || 0) || (b.item.tokens || 0) - (a.item.tokens || 0),
     size: (a, b) => (b.item.tokens || 0) - (a.item.tokens || 0) || (a.item.name < b.item.name ? -1 : 1),
-    recent: (a, b) => (b.item.updated || 0) - (a.item.updated || 0),
+    recent: (a, b) => (b.item.created || 0) - (a.item.created || 0),
     name: (a, b) => a.item.name.localeCompare(b.item.name, "zh"),
 };
 
@@ -1262,8 +1395,8 @@ class FilesDiyIndex {
                 depth: depthRaw === "" ? null : numOf(depthRaw),
                 tokens: numOf(fm.token_count),
                 verified: parseStamp(fm.AI_last_verified),
-                /* updated 是笔记自己的更新时间戳，比文件 mtime 更能反映「内容何时改过」 */
-                updated: parseStamp(fm.updated) || mtime,
+                /* created 是笔记的创建时间戳；缺了退回文件 mtime */
+                created: parseStamp(fm.created) || mtime,
                 summary: fm.AI_summary_short || "",
                 mtime,
                 py,
@@ -1342,6 +1475,7 @@ class FilesDiyIndex {
      *   @空 @短                    空白文章（token_count ≤ 10，新建后没动过的空白）/ 短文（<800 字）
      *   @异名 @同名                 文件名 vs 所在文件夹名（库里约定「名字/名字.md」）
      *   @名字 @文件名 @badname       md 文件名 / 所在目录名不合规（空格、保留字符、过长）
+     *   @孤儿附件 @孤儿 @orphan       files/ 里有没被任何白名单 md 引用的附件
      *   @未知键 @键名错误            files/metadata.json 里有插件不认的键（拼错、外来模板）
      *   @最近                      面板里最近点开过的（本地记录，最多 40 篇，按打开时间倒序）
      *   ~深度 ~篇幅 ~时间 ~名称      覆盖相关度排序
@@ -1357,7 +1491,7 @@ class FilesDiyIndex {
                 const v = p.slice(1).toLowerCase();
                 if (v === "深度" || v === "depth") out.sort = "depth";
                 else if (v === "篇幅" || v === "size" || v === "len") out.sort = "size";
-                else if (v === "时间" || v === "recent" || v === "updated") out.sort = "recent";
+                else if (v === "时间" || v === "recent" || v === "created") out.sort = "recent";
                 else if (v === "名称" || v === "name") out.sort = "name";
                 continue;
             }
@@ -1401,11 +1535,14 @@ class FilesDiyIndex {
                 /* 名字格式：md 文件名 / 所在目录名里有空格、保留字符，或过长 */
                 if (v === "名字" || v === "名字格式" || v === "文件名" || v === "目录名" ||
                     v === "命名" || v === "badname") { out.flags.push({ type: "badname" }); continue; }
+                /* 孤儿附件：files/ 里没被任何白名单 md 引用的附件（缓存由 scanOrphans 先扫） */
+                if (v === "孤儿附件" || v === "孤儿" || v === "孤立附件" || v === "未引用附件" ||
+                    v === "orphan" || v === "orphanatt" || v === "unreferenced") { out.flags.push({ type: "orphan" }); continue; }
                 /* 使用记录（不是笔记内容）：面板里最近点开过的，最多 40 篇 */
                 if (v === "最近" || v === "最近打开" || v === "recentopen" || v === "seen") {
                     out.flags.push({ type: "recentopen" }); continue;
                 }
-                /* 近期完成的 40 篇：status = done，按 updated 倒序取前 40 */
+                /* 近期完成的 40 篇：status = done，按 created 倒序取前 40 */
                 if (v === "最近完成" || v === "近期完成" || v === "最近done" || v === "recentdone") {
                     out.flags.push({ type: "recentdone" }); continue;
                 }
@@ -1419,6 +1556,15 @@ class FilesDiyIndex {
             out.text.push(p.toLowerCase());
         }
         return out;
+    }
+
+    /* 这篇笔记名下的孤儿附件（4.17.0）：来自 plugin.scanOrphans() 的缓存，
+     * 没扫过 / 这篇没有 → null。只读，不触发扫描。 */
+    orphansOf(item) {
+        const c = this.plugin && this.plugin.orphanCache;
+        if (!c || !item) return null;
+        const list = c.byNote && c.byNote.get(item.path);
+        return list && list.length ? list : null;
     }
 
     /* 数值 / 时效类过滤（放在循环外，避免每个 item 重复解析 query） */
@@ -1448,6 +1594,10 @@ class FilesDiyIndex {
             } else if (f.type === "badname") {
                 /* 名字格式：fail（空格/保留字符/点）与 warn（过长）都算命中 */
                 if (!item.nameIssues || !(item.nameIssues.fail.length || item.nameIssues.warn.length)) return false;
+            } else if (f.type === "orphan") {
+                /* 孤儿附件：扫描结果按笔记挂（还没扫 / 没扫出东西都不算命中） */
+                const list = this.orphansOf(item);
+                if (!list || !list.length) return false;
             } else if (f.type === "blank") {
                 /* 空目录：一个节点都没有（连空子目录都没有）。不写这一档的话
                  * text 里那句「空」会把「空目录」当成普通搜索词，@同名 会顺到它。 */
@@ -1599,14 +1749,14 @@ class FilesDiyIndex {
             /* 筛「最近打开」而没写 ~ 排序时，按打开时间倒序 —— 刚看过的在最前，
              * 否则它只是一堆零散的命中，看不出「最近」在哪。 */
             results.sort((a, b) => (recentAt.get(b.item.path) || 0) - (recentAt.get(a.item.path) || 0)
-                || (b.item.updated - a.item.updated));
+                || (b.item.created - a.item.created));
         }
         else if (wantsRecentDone) {
-            /* 「最近完成」= done 里更新时间最新的 40 篇；updated 相同再按 mtime 兜底 */
-            results.sort((a, b) => (b.item.updated || 0) - (a.item.updated || 0)
+            /* 「最近完成」= done 里创建时间最新的 40 篇；created 相同再按 mtime 兜底 */
+            results.sort((a, b) => (b.item.created || 0) - (a.item.created || 0)
                 || (b.item.mtime || 0) - (a.item.mtime || 0));
         }
-        else results.sort((a, b) => (b.score - a.score) || (b.item.updated - a.item.updated));
+        else results.sort((a, b) => (b.score - a.score) || (b.item.created - a.item.created));
         if (wantsRecentDone && results.length > RECENT_MAX) results.length = RECENT_MAX;
         return results;
     }
@@ -1958,10 +2108,12 @@ function metaFixIssues(item, opts) {
 }
 
 const META_FIX_MENU_TITLES = {
-    scopeFill: "复制AI提示词文本将该文章或文件夹的json数据补全",
-    scopeUpdate: "复制AI提示词文本将该文章或文件夹的json数据更新",
-    filterFill: "复制AI提示词文本将该筛选文章的json数据补全",
-    filterUpdate: "复制AI提示词文本将该筛选文章的json数据更新",
+    scopeFill: "复制AI提示词-将该文章的json数据补全",
+    scopeUpdate: "复制AI提示词-将该文章的json数据更新",
+    folderFill: "复制AI提示词-将该文件夹json数据补全",
+    folderUpdate: "复制AI提示词-将文件夹的json数据更新",
+    filterFill: "复制AI提示词-将筛选结果的json数据补全",
+    filterUpdate: "复制AI提示词-将筛选结果的json数据更新",
 };
 
 /* 更新模式下清单里给 AI 看的「现状」一行，帮它判断哪些字段老了 */
@@ -1970,7 +2122,7 @@ function metaFixCurrentLine(it) {
     const bits = ["status=" + val(it.status), "AI_freshness=" + val(it.freshness)];
     if (it.verified) bits.push("AI_last_verified=" + (typeof fmtDateTime === "function" ? fmtDateTime(it.verified) : String(it.verified)));
     else bits.push("AI_last_verified=null");
-    if (it.updated) bits.push("updated=" + (typeof fmtDateTime === "function" ? fmtDateTime(it.updated) : String(it.updated)));
+    if (it.created) bits.push("created=" + (typeof fmtDateTime === "function" ? fmtDateTime(it.created) : String(it.created)));
     return bits.join(" · ");
 }
 
@@ -2040,7 +2192,7 @@ function buildMetaFixPrompt(index, target, opts) {
         "2. metadata.json 顶层是固定的 14 键 JSON 对象（顺序照旧，不增不减；枚举值全部用中文）：",
         "   - status: \"完成\" | \"未完成\"（工作流状态，不是 AI 内容）",
         "   - visibility: \"开放\" | \"私密\"",
-        "   - updated: ISO 8601 带时区，如 \"2026-12-22T21:43:52.000+08:00\"",
+        "   - created: ISO 8601 创建时间，带时区，如 \"2026-12-22T21:43:52.000+08:00\"",
         "   - token_count: 非负整数",
         "   - AI_last_verified: ISO 8601 时间（上次复核是否过时的时间）",
         "   - AI_title: 字符串数组，≥1 条、不重复、每条单行（只写标题文字，不带书名号/列表符）",
@@ -2053,7 +2205,7 @@ function buildMetaFixPrompt(index, target, opts) {
         "   - AI_take: 字符串，≤200 字；不要带「AI 锐评」前缀",
         "   - AI_qa: 数组 [{ \"q\": \"问题\", \"a\": \"回答\" }]，至少 1 组",
         "3. 空值写 null，不要写空字符串；但**只有下面「空白文章」允许留 null**。",
-        "4. 只冻结 4 个工作流键：status、visibility、updated、token_count 一律保持原值，不要改（token_count 插件会按正文自动重算）。",
+        "4. 只冻结 4 个工作流键：status、visibility、created、token_count 一律保持原值，不要改（token_count 插件会按正文自动重算）。",
         "5. **其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准**：AI_last_verified、AI_title、AI_tags、AI_freshness、" +
         "AI_technical_depth、AI_freshness_note、AI_summary_short、AI_summary_long、AI_take、AI_qa ——",
         "   - 现在是 null / 缺失的：必须通读正文补上，不能放着不管；",
@@ -2118,7 +2270,7 @@ function buildMetaFixPrompt(index, target, opts) {
         "【按问题怎么修】",
         ...fixRules,
         "",
-        "【改完回报】每篇一行：<md 相对库根路径> → 已改：…（逐项列出 10 个 AI_ 字段里写/改了什么，带条数）｜ 未改：status / visibility / updated / token_count（保持原值）＋其它没动的原因",
+        "【改完回报】每篇一行：<md 相对库根路径> → 已改：…（逐项列出 10 个 AI_ 字段里写/改了什么，带条数）｜ 未改：status / visibility / created / token_count（保持原值）＋其它没动的原因",
         "",
         "【改名计划表】（名字格式 / 异名 两类各篇都要列；**本轮只出计划、不执行改名**——不要动任何文件，等作者核对后自己决定哪些改哪些不改。做成一张 markdown 表格，没有名字问题的篇不用列）",
         "| 旧路径 | 现名（笔记名 / 文件夹名） | 拟改成 | 改动点 | 理由 |",
@@ -2136,34 +2288,41 @@ function buildMetaFixPrompt(index, target, opts) {
     };
 }
 
-/* ---------------- 右键菜单统一形状（4.6.0） ----------------
- * 目录行 / 笔记行 / 空白处共用同一张菜单（14 项 + 3 条分隔线），只是按落点置灰：
- *   ① 笔记区  创建笔记 / 创建笔记-AI建议目录 / 删除笔记
- *   ② 复制打包 复制文章（无/含元数据）/ 打包 PDF / 打包 ZIP
- *   ③ 文件夹区 创建文件夹 / 打开文件夹目录位置 / 删除文件夹
- *   ④ AI 提示词 4 个（文章或文件夹补全/更新、筛选结果补全/更新）
- * 每个分区统一用一个图标，避免同一组里花里胡哨。 */
+/* ---------------- 右键菜单统一形状（4.11.0 重排） ----------------
+ * 目录行 / 笔记行 / 空白处共用同一张菜单，只是按落点置灰。
+ * 顺序（2026-12-27 用户指定）：
+ *   ⓪ 修改文章及其文件夹名字 —— 单独一组（上下各一条分割线）
+ *   ① 创建：创建笔记 / 创建笔记-AI建议目录 / 创建文件夹
+ *   ② 删除 / 复制 / 打开：删除笔记 / 删除文件夹 / 复制文章（无·含元数据）/ 打开文件夹目录
+ *   ③ 导出：pdf格式-md文档输出pdf / 压缩包格式-将files文件和md文章打包为压缩包格式
+ *   ④ 复制AI提示词：该文章 补全/更新、该文件夹 补全/更新
+ *   ⑤ 筛选结果整批提示词：只在空白处右键且当前筛选有命中时追加（前面一条分割线）
+ * 图标仍按功能族统一（创建/删除=file-text，文件夹=folder，复制/导出=package，AI=sparkles）。 */
 const MENU_TITLES = {
+    rename: "修改文章及其文件夹名字",
     newNote: "创建笔记-附带元数据模板",
     newNoteAi: "创建笔记-附带元数据模板-AI建议目录",
+    newFolder: "创建文件夹",
     delNote: "删除笔记-附带删除关联files文件",
+    delFolder: "删除文件夹-附带删除关联files文件",
     copyNoMeta: "复制文章-无元数据",
     copyWithMeta: "复制文章-包含元数据",
-    pdf: "打包文章为pdf",
-    zip: "打包文章-将files文件和md文章打包为压缩包格式",
-    newFolder: "创建文件夹",
-    openFolder: "打开文件夹目录位置",
-    delFolder: "删除文件夹-附带删除关联files文件",
+    openFolder: "打开文件夹目录",
+    pdf: "pdf格式-md文档输出pdf",
+    zip: "压缩包格式-将files文件和md文章打包为压缩包格式",
     aiFill: META_FIX_MENU_TITLES.scopeFill,
     aiUpdate: META_FIX_MENU_TITLES.scopeUpdate,
+    aiFolderFill: META_FIX_MENU_TITLES.folderFill,
+    aiFolderUpdate: META_FIX_MENU_TITLES.folderUpdate,
     aiFilterFill: META_FIX_MENU_TITLES.filterFill,
     aiFilterUpdate: META_FIX_MENU_TITLES.filterUpdate,
 };
 const MENU_ICONS = {
-    note: "file-text",      // 分区①
-    copy: "package",        // 分区②
-    folder: "folder",       // 分区③
-    ai: "sparkles",         // 分区④
+    rename: "pencil",       // ⓪ 改名（单独一组）
+    note: "file-text",      // 创建笔记 / 删除笔记
+    copy: "package",        // 复制文章 / 导出
+    folder: "folder",       // 创建/删除/打开文件夹
+    ai: "sparkles",         // 复制AI提示词
 };
 
 /* ---------------- 打包导出（PDF / ZIP）纯工具 ----------------
@@ -2559,6 +2718,74 @@ function openNoteFile(app, item, mode) {
     }
 }
 
+/* 新建完笔记后，把主编辑区切到这篇（2026-12-27）。
+ * 以前用 workspace.getLeaf("tab")：面板在左侧栏、焦点还在侧栏时，'tab' 会把新标签开进
+ * 侧栏所在的那一组，主编辑区一动不动 —— 体感就是「建完了但没跳过去，还得自己去翻」。
+ * 这里显式只认主编辑区（workspace.rootSplit）的叶子：
+ *   ① 当前激活的叶子就是主区的 Markdown 编辑器 → 直接复用（等同于点开一篇笔记替换当前标签）
+ *   ② 否则取主区里最近的 Markdown 叶子（未钉住的）
+ *   ③ 主区一个都没有 → getLeaf(true) 在主区新开一个标签页
+ * 打开后再 revealLeaf / setActiveLeaf，确保编辑区立刻跳到眼前并拿到焦点。 */
+function openNoteInMainArea(app, file) {
+    const ws = app && app.workspace;
+    if (!ws || !file) return false;
+    const mainRoot = ws.rootSplit || null;
+    const inMain = (lf) => {
+        if (!lf) return false;
+        try {
+            return !mainRoot || typeof lf.getRoot !== "function" || lf.getRoot() === mainRoot;
+        } catch (e) { return true; }
+    };
+    const viewType = (lf) => {
+        try {
+            return (lf && lf.view && typeof lf.view.getViewType === "function") ? lf.view.getViewType() : "";
+        } catch (e) { return ""; }
+    };
+    let leaf = null;
+    /* ① 当前激活的叶子（只认主区的 markdown 视图） */
+    try {
+        const act = ws.activeLeaf || (typeof ws.getActiveLeaf === "function" ? ws.getActiveLeaf() : null);
+        if (act && typeof act.openFile === "function" && inMain(act) && viewType(act) === "markdown") leaf = act;
+    } catch (e) { }
+    /* ② 主区里最近的 markdown 叶子（左侧栏的 markdown 也不算） */
+    if (!leaf && typeof ws.getLeavesOfType === "function") {
+        try {
+            const mds = (ws.getLeavesOfType("markdown") || []).filter((lf) =>
+                lf && typeof lf.openFile === "function" && !lf.pinned && inMain(lf));
+            if (mds.length) {
+                const recent = (mainRoot && typeof ws.getMostRecentLeaf === "function")
+                    ? ws.getMostRecentLeaf(mainRoot) : null;
+                leaf = (recent && mds.indexOf(recent) >= 0) ? recent : mds[mds.length - 1];
+            }
+        } catch (e) { }
+    }
+    /* ③ 主区新开标签页 */
+    if (!leaf) {
+        try {
+            if (typeof ws.getLeaf === "function") {
+                leaf = ws.getLeaf(true);
+                if (leaf && !inMain(leaf)) {
+                    const alt = ws.getLeaf("tab");
+                    if (alt && inMain(alt)) leaf = alt;
+                }
+            }
+        } catch (e) { leaf = null; }
+    }
+    if (!leaf || typeof leaf.openFile !== "function") return false;
+    try {
+        Promise.resolve(leaf.openFile(file, { active: true })).catch(() => { });
+        if (typeof ws.revealLeaf === "function") {
+            try { Promise.resolve(ws.revealLeaf(leaf)).catch(() => { }); } catch (e) { }
+        }
+        if (typeof ws.setActiveLeaf === "function") {
+            try { ws.setActiveLeaf(leaf, { focus: true }); } catch (e) { }
+        }
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 class FinderPanel {
     constructor(host) {
         this.app = host.app;
@@ -2609,7 +2836,7 @@ class FinderPanel {
         /* 角落入口：切到左侧栏的 AI · RAG 标签页（整理页不放检索条，保持干净） */
         this.aiOpenBtn = head.createEl("button", {
             cls: "qf-icon-btn qf-head-ai",
-            attr: { "aria-label": "打开 AI · RAG 面板", title: "打开 AI · RAG 面板（左侧栏另一个标签页：本地 RAG 检索）" },
+            attr: { "aria-label": "打开 AI · RAG 面板", title: "打开 AI · RAG 面板（左侧栏另一个标签页：本地 RAG 检索 + 本地模型问答）" },
         });
         try { obsidian_1.setIcon(this.aiOpenBtn, "sparkles"); } catch (e) { this.aiOpenBtn.setText("AI"); }
         this.aiOpenBtn.addEventListener("click", (e) => {
@@ -2895,7 +3122,8 @@ class FinderPanel {
         this.index.markDirty();
         this.render();
         new obsidian_1.Notice("已创建 " + path);
-        try { if (file) this.app.workspace.getLeaf("tab").openFile(file); } catch (e) { }
+        /* 建完直接跳到主编辑区里的这篇新笔记 */
+        try { if (file) openNoteInMainArea(this.app, file); } catch (e) { }
         return path;
     }
 
@@ -2984,7 +3212,7 @@ class FinderPanel {
                 this.recentEl,
                 this.recentDoneLabel(),
                 "@最近完成",
-                "status 为 完成 的文章，按更新时间倒序取最近 " + RECENT_MAX + " 篇（第一行最新）\n"
+                "status 为 完成 的文章，按创建时间倒序取最近 " + RECENT_MAX + " 篇（第一行最新）\n"
                 + "平铺显示，不显示所在目录层级"
             );
         }
@@ -3099,6 +3327,24 @@ class FinderPanel {
         this.renderTree();
     }
 
+    /* 触发一次孤儿附件扫描；扫完（成功或失败）重绘当前面板。
+     * 同一段时间只挂一个后续，避免搜索框每敲一个字都重绘一遍。 */
+    kickOrphanScan() {
+        if (this._orphanKick) return;
+        const plugin = this.plugin;
+        if (!plugin || typeof plugin.scanOrphans !== "function") return;
+        let p = null;
+        try { p = plugin.scanOrphans(); } catch (e) { p = null; }
+        if (!p || typeof p.then !== "function") return;
+        this._orphanKick = p.then(() => {
+            this._orphanKick = null;
+            if (!this.destroyed) this.renderTree();
+        }, () => {
+            this._orphanKick = null;
+            if (!this.destroyed) this.renderTree();
+        });
+    }
+
     /* ---------- 目录树 ---------- */
 
     isExpanded(relPath) {
@@ -3184,6 +3430,11 @@ class FinderPanel {
         const tree = this.index.tree();
         this.initExpanded(tree);
 
+        /* 孤儿附件要读全库 md 才知道有没有人引用：没扫过就先起一次异步扫描，
+         * 扫完再自动重绘（正在扫的时候先显示一句「扫描中」而不是「没有匹配」）。 */
+        const wantOrphan = !!q && this.index.parseQuery(q).flags.some((f) => f.type === "orphan");
+        if (wantOrphan && !(this.plugin && this.plugin.orphanCache)) this.kickOrphanScan();
+
         /* 展开集合由 buildFilter 自己按「条件是否变了」决定，这里不再额外记账 */
         this.filter = q ? this.buildFilter(q) : null;
         /* 最近打开：整棵树共用一份，别在 noteRow 里逐行 new Map（全展开 958 行） */
@@ -3193,6 +3444,11 @@ class FinderPanel {
         this.rows = [];
         this.tailRows = [];
         this.renderHitbar();
+
+        if (wantOrphan && !(this.plugin && this.plugin.orphanCache)) {
+            this.body.createDiv({ cls: "qf-empty", text: "正在扫描孤儿附件…" });
+            return;
+        }
 
         /* 一条都没命中才出这个空态。注意 @空目录 命中 0 篇笔记是正常的 ——
          * 它命中「目录」，所以要连 blanks 一起算，否则筛空目录反而显示「没有匹配」。 */
@@ -3231,7 +3487,7 @@ class FinderPanel {
     }
 
     /* 平铺清单：只出笔记行，没有目录行、没有缩进。顺序就是 filter.list 的次序
-     * （search 已按打开时间 / updated 倒序排好，最近打开、最近完成都如此）。 */
+     * （search 已按打开时间 / created 倒序排好，最近打开、最近完成都如此）。 */
     renderFlat(f) {
         for (const r of f.list || []) {
             const item = r.item;
@@ -3346,7 +3602,7 @@ class FinderPanel {
             let done = 0, stale = 0;
             for (const it of this.index.items) {
                 if (it.status === "完成") done++;
-                else if (it.status === "未完成" && it.updated && it.updated < cut) stale++;
+                else if (it.status === "未完成" && it.created && it.created < cut) stale++;
             }
             const all = this.index.items.length;
             stats = { done, all, stale, staleDays, rate: all ? Math.round((done / all) * 1000) / 10 : 0 };
@@ -3422,7 +3678,7 @@ class FinderPanel {
             const sub = bar.createDiv({ cls: "qf-hit-sub" });
             sub.setText("完成率 " + f.stats.rate + "%（" + f.stats.done + "/" + f.stats.all + "）· 搁置 ≥" +
                 f.stats.staleDays + " 天 " + f.stats.stale + " 篇");
-            sub.title = "搁置 = 未完成且 updated 早于 " + f.stats.staleDays + " 天前；阈值可在插件设置里改";
+            sub.title = "搁置 = 未完成且 created 早于 " + f.stats.staleDays + " 天前；阈值可在插件设置里改";
         }
     }
 
@@ -3521,8 +3777,8 @@ class FinderPanel {
         return row;
     }
 
-    /* 统一右键菜单：目录行 / 笔记行 / 空白处形状完全一致（14 项 + 3 条分隔线），
-     * 不同的只是按落点置灰。每个分区统一用一个图标。 */
+    /* 统一右键菜单：目录行 / 笔记行 / 空白处同一张菜单，按落点置灰。
+     * 顺序与分组见 MENU_TITLES 上方注释（2026-12-27 重排）。 */
     buildContextMenu(e, kind, data) {
         if (e && e.preventDefault) e.preventDefault();
         const d = data || {};
@@ -3538,34 +3794,39 @@ class FinderPanel {
             if (disabled) i.setDisabled(true);
             else if (typeof fn === "function") i.onClick(fn);
         });
-        /* 分区①：笔记（每个分区统一用同一个图标） */
+        /* ⓪ 改名：单独一组（上下各一条分割线），只对笔记行可点 */
+        add(MENU_TITLES.rename, MENU_ICONS.rename, !isNote, () => this.openRename(d.item));
+        menu.addSeparator();
+        /* ① 创建：创建笔记 / AI 建议目录 / 创建文件夹 */
         add(MENU_TITLES.newNote, MENU_ICONS.note, isBlank, () => {
             if (isFolder) this.openNewBar(folderRel);
             else if (isNote) this.openNewBar(this.newNoteParentOf(d.item));
         });
         add(MENU_TITLES.newNoteAi, MENU_ICONS.note, false, () => this.openAiSuggest());
-        add(MENU_TITLES.delNote, MENU_ICONS.note, !isNote, () => this.confirmDeleteNote(d.item));
-        menu.addSeparator();
-        /* 分区②：复制 / 打包 */
-        add(MENU_TITLES.copyNoMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, false));
-        add(MENU_TITLES.copyWithMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, true));
-        add(MENU_TITLES.pdf, MENU_ICONS.copy, isBlank, () => this.exportScopePdf(target));
-        add(MENU_TITLES.zip, MENU_ICONS.copy, isBlank, () => this.exportScopeZip(target));
-        menu.addSeparator();
-        /* 分区③：文件夹 */
         const newFolderRel = isFolder ? folderRel : (isNote ? this.newNoteParentOf(d.item) : "");
         add(MENU_TITLES.newFolder, MENU_ICONS.folder, isBlank, () => this.openFolderBar(newFolderRel));
+        /* ② 删除 / 复制文章 / 打开文件夹 */
+        add(MENU_TITLES.delNote, MENU_ICONS.note, !isNote, () => this.confirmDeleteNote(d.item));
+        add(MENU_TITLES.delFolder, MENU_ICONS.folder, !isFolder, () => this.confirmDeleteFolder(d.node));
+        add(MENU_TITLES.copyNoMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, false));
+        add(MENU_TITLES.copyWithMeta, MENU_ICONS.copy, !isNote, () => this.copyArticle(d.item, true));
         const openRel = isFolder ? folderRel : (isNote ? String(d.item.dirRel || "") : "");
         add(MENU_TITLES.openFolder, MENU_ICONS.folder, isBlank, () => this.openFolderLocation(openRel));
-        add(MENU_TITLES.delFolder, MENU_ICONS.folder, !isFolder, () => this.confirmDeleteFolder(d.node));
-        menu.addSeparator();
-        /* 分区④：AI 提示词（文章/文件夹 补全/更新；筛选结果 补全/更新） */
-        add(MENU_TITLES.aiFill, MENU_ICONS.ai, isBlank, () => this.copyMetaFixPrompt(target, { mode: "fill" }));
-        add(MENU_TITLES.aiUpdate, MENU_ICONS.ai, isBlank, () => this.copyMetaFixPrompt(target, { mode: "update" }));
+        /* ③ 导出：PDF / ZIP */
+        add(MENU_TITLES.pdf, MENU_ICONS.copy, isBlank, () => this.exportScopePdf(target));
+        add(MENU_TITLES.zip, MENU_ICONS.copy, isBlank, () => this.exportScopeZip(target));
+        /* ④ AI 提示词：文章两项只对笔记行可点；文件夹两项只对目录行可点 */
+        add(MENU_TITLES.aiFill, MENU_ICONS.ai, !isNote, () => this.copyMetaFixPrompt(target, { mode: "fill" }));
+        add(MENU_TITLES.aiUpdate, MENU_ICONS.ai, !isNote, () => this.copyMetaFixPrompt(target, { mode: "update" }));
+        add(MENU_TITLES.aiFolderFill, MENU_ICONS.ai, !isFolder, () => this.copyMetaFixPrompt(target, { mode: "fill" }));
+        add(MENU_TITLES.aiFolderUpdate, MENU_ICONS.ai, !isFolder, () => this.copyMetaFixPrompt(target, { mode: "update" }));
+        /* ⑤ 筛选结果整批提示词：只在空白处右键、且当前筛选有命中时追加 */
         const fRels = this.filteredRels();
-        const filterDisabled = !isBlank || !fRels.length;
-        add(MENU_TITLES.aiFilterFill, MENU_ICONS.ai, filterDisabled, () => this.copyFilteredMetaFixPrompt("fill"));
-        add(MENU_TITLES.aiFilterUpdate, MENU_ICONS.ai, filterDisabled, () => this.copyFilteredMetaFixPrompt("update"));
+        if (isBlank && fRels.length) {
+            menu.addSeparator();
+            add(MENU_TITLES.aiFilterFill, MENU_ICONS.ai, false, () => this.copyFilteredMetaFixPrompt("fill"));
+            add(MENU_TITLES.aiFilterUpdate, MENU_ICONS.ai, false, () => this.copyFilteredMetaFixPrompt("update"));
+        }
         menu.showAtMouseEvent(e);
         return menu;
     }
@@ -3703,7 +3964,7 @@ class FinderPanel {
         label.title = "AI_freshness: " + FRESH_LABEL[item.freshness];
     }
 
-    /* 第二行：AI_title / AI_tags / updated —— 不点进去也能知道这篇在讲什么。
+    /* 第二行：AI_title / AI_tags / created —— 不点进去也能知道这篇在讲什么。
      * 三段各自是 flex 子项：标题可收缩（被截断的永远是标题），标签和日期不收缩，
      * 所以窄栏里也一定能看到「#标签 2026-08-06」。
      * 三个开关默认全关；开了以后行变成两行，面板要拉宽一点才看得全。 */
@@ -3722,8 +3983,8 @@ class FinderPanel {
              * 完整标签在悬停提示里。 */
             out.push({ cls: "qf-d-tag", text: item.tags.slice(0, 2).map((t) => "#" + t).join(" ") });
         }
-        if (s.showUpdated && item.updated) {
-            out.push({ cls: "qf-d-time", text: fmtDate(item.updated) });
+        if (s.showCreated && item.created) {
+            out.push({ cls: "qf-d-time", text: fmtDate(item.created) });
         }
         return out;
     }
@@ -3734,7 +3995,7 @@ class FinderPanel {
         const parts = this.detailParts(item);
         if (!parts.length) return null;
         /* 这三样一律在第二行，哪怕只剩一个日期也一样 ——
-         * 以前「只开启更新时间」会把日期塞到第一行末尾，结果元数据越残缺越像第一行挂着杂字，
+         * 以前「只开启创建时间」会把日期塞到第一行末尾，结果元数据越残缺越像第一行挂着杂字，
          * 版面在「单行 / 两行」之间来回跳。现在只要有内容就是两行，行高稳定。 */
         parent.addClass("has-detail");
         const box = parent.createDiv({ cls: "qf-detail", title: parts.map((p) => p.text).join("  ·  ") });
@@ -3758,11 +4019,15 @@ class FinderPanel {
         if (item.tokens) bits.push(item.tokens + " 字");
         if (item.freshness) bits.push("时效 " + (FRESH_LABEL[item.freshness] || item.freshness));
         if (item.verified) bits.push("验证 " + fmtDate(item.verified));
-        if (item.updated) bits.push("更新 " + fmtDate(item.updated));
+        if (item.created) bits.push("创建 " + fmtDate(item.created));
         if (bits.length) { lines.push(""); lines.push(bits.join(" · ")); }
         if (item.missing && item.missing.length) lines.push("元数据缺：" + item.missing.join(" / "));
         if (item.nameIssues && (item.nameIssues.fail.length || item.nameIssues.warn.length)) {
             lines.push("名字不合规：" + item.nameIssues.fail.concat(item.nameIssues.warn).join("；"));
+        }
+        if (this.plugin && this.plugin.orphanCache) {
+            const of = this.index.orphansOf(item);
+            if (of && of.length) lines.push("孤儿附件 " + of.length + " 个：" + of.map((f) => f.name).join(" / "));
         }
         if (item.freshNote) lines.push(item.freshNote);
         return lines.join("\n");
@@ -3793,6 +4058,11 @@ class FinderPanel {
             this.rows[i].el.toggleClass("is-active", i === this.active);
         }
         if (scroll === false) return;
+        this.scrollToActive();
+    }
+
+    /* 把当前选中的行滚进可视区（paint 与「面包屑定位后补一次滚动」共用） */
+    scrollToActive() {
         const el = this.rows[this.active] && this.rows[this.active].el;
         if (el && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
     }
@@ -3837,6 +4107,58 @@ class FinderPanel {
                 return;
             }
         }
+    }
+
+    /* 顶栏面包屑点击 → 在树里定位（4.12.0）。
+     * dirPath = 被点的面包屑目录（库根相对完整路径）；notePath = 当前文章路径。
+     * 先按目录找节点（压平的笔记 relPath 就是目录路径），找不到再按文章路径兜底；
+     * 都没有返回 false（调用方不拦截，回退原生）。找到了就：清空搜索框 → 展开整条路径 →
+     * 重建树 → 选中并滚到眼前 → 闪一下。 */
+    locatePath(dirPath, notePath) {
+        if (!this.body || this.destroyed) return false;
+        let tree = null;
+        try { tree = this.index.ensure().tree(); } catch (e) { return false; }
+        const target = findTreeLocateTarget(tree, dirPath, notePath);
+        if (!target) return false;
+        /* 筛选/搜索态下树是剪过的：不在命中集里的目录根本不渲染，先清掉搜索回到整棵树 */
+        if (this.input && String(this.input.value || "").trim()) {
+            this.input.value = "";
+            this.syncPresets();
+        }
+        this.initExpanded(tree);
+        if (!this.expanded) this.expanded = new Set();
+        /* 目标的祖先目录全展开（目标是目录就连它自己一起展开） */
+        let cur = target;
+        while (cur) {
+            if (cur.type === "folder" && cur.relPath) this.expanded.add(cur.relPath);
+            cur = cur.parent;
+        }
+        /* 目标是个目录时，再把它到当前文章之间的目录也展开 —— 点面包屑是为了「看见这篇在哪」 */
+        const noteNode = target.type === "note" ? target
+            : (notePath ? findTreeLocateTarget(tree, "", notePath) : null);
+        if (noteNode && noteNode.type === "note") {
+            let up = noteNode.parent;
+            while (up) {
+                if (up.type === "folder" && up.relPath) this.expanded.add(up.relPath);
+                up = up.parent;
+            }
+        }
+        this.saveExpanded();
+        this.renderTree();
+        let ri = this.rows.findIndex((r) => r.node === target);
+        if (ri < 0 && noteNode && noteNode.type === "note") {
+            ri = this.rows.findIndex((r) => r.kind === "note" && r.node && r.node.item && r.node.item.path === noteNode.item.path);
+        }
+        if (ri < 0) return false;
+        this.active = ri;
+        this.paint();
+        /* 闪一下（CSS 动画，1.4s 后自动褪掉）：面板里行多，光有选中底色眼睛未必找得到 */
+        const el = this.rows[ri] && this.rows[ri].el;
+        if (el && typeof el.addClass === "function") {
+            el.addClass("is-located");
+            window.setTimeout(() => { try { el.removeClass("is-located"); } catch (e) { } }, 1600);
+        }
+        return true;
     }
 
     move(d) {
@@ -4168,6 +4490,43 @@ class FinderPanel {
         return outPath;
     }
 
+    /* 目录是不是「这一篇独有的文章文件夹」：里面除了这篇 md 就只有 files/（附件与 metadata.json）。
+     * 是的话改名时文件夹跟着改（即使目录名和笔记名原本对不上，也借这次改名对齐成新名字）；
+     * 里面还有别的笔记 / 别的子目录（共享目录、分类目录）就只改 md，不动目录。 */
+    isExclusiveNoteDir(item, dirRel) {
+        const dir = String(dirRel || "");
+        const notePath = String((item && (item.path || item.rel)) || "");
+        if (!dir || !notePath) return false;
+        const vault = this.app && this.app.vault;
+        let folder = null;
+        try { folder = vault && vault.getAbstractFileByPath ? vault.getAbstractFileByPath(dir) : null; } catch (e) { folder = null; }
+        if (folder && Array.isArray(folder.children)) {
+            for (const c of folder.children) {
+                if (!c) continue;
+                const p = String(c.path || "");
+                if (p === notePath) continue;
+                if (p === dir + "/" + META_DIR) continue;    /* files/：附件 + metadata.json */
+                return false;
+            }
+            return true;
+        }
+        /* 拿不到 children：退回 vault.getFiles() 看目录里是不是只有这一篇 md（没有别的直接子项） */
+        const files = vault && typeof vault.getFiles === "function" ? vault.getFiles() : null;
+        if (!files) return false;
+        const prefix = dir + "/";
+        let mds = 0;
+        for (const f of files) {
+            const p = String((f && f.path) || "");
+            if (p.indexOf(prefix) !== 0) continue;
+            const rest = p.slice(prefix.length);
+            if (rest === META_DIR || rest.indexOf(META_DIR + "/") === 0) continue;
+            if (rest.indexOf("/") >= 0) return false;        /* 子目录里还有文件 → 不是独有文章文件夹 */
+            if (f.extension === "md" || /\.md$/i.test(p)) mds += 1;
+            else return false;                               /* 目录里散着别的文件 → 不算 */
+        }
+        return mds === 1;
+    }
+
     /* 一篇笔记的「载体」：库里是 分类/文章名/文章名.md + 同目录 files/。
      * 目录名与笔记名一致 = 这篇代表整个文章目录，删除要连 files 一起删；
      * 名字不一致（分类/子目录/a.md 这种）就只针对文件本身。 */
@@ -4184,6 +4543,83 @@ class FinderPanel {
         if (carrier.kind !== "folder") return item.dirRel || "";
         const cut = carrier.path.lastIndexOf("/");
         return cut < 0 ? "" : carrier.path.slice(0, cut);
+    }
+
+    /* ---------- 修改文章及其文件夹名字（4.11.0） ----------
+     * 库里是「分类/名字/名字.md」+ 同目录 files/：改名字 = md 改成「新名.md」、
+     * 同名文件夹改成「新名」；files/（附件 + metadata.json）在文件夹里跟着一起搬。
+     * 名字对不上 / 目录里有别的笔记（共享目录）就只改 md，不动目录。 */
+    openRename(item) {
+        if (!item) return null;
+        const carrier = this.noteCarrier(item);
+        const dirRel = item.dirRel || "";
+        const dirName = dirRel ? dirRel.slice(dirRel.lastIndexOf("/") + 1) : "";
+        /* 独有文章文件夹（哪怕目录名和笔记名已经漂移）也连文件夹一起改；共享目录只改 md */
+        const withFolder = carrier.kind === "folder" || this.isExclusiveNoteDir(item, dirRel);
+        const modal = new RenameNoteModal(this.app, {
+            notePath: item.path || item.rel || "",
+            name: item.name || "",
+            dirName,
+            sameFolder: withFolder,
+            onSubmit: (newName) => this.renameNote(item, newName),
+        });
+        this.lastRenameModal = modal;     // 测试 / 调试直接拿它点「改名」
+        modal.open();
+        return modal;
+    }
+
+    async renameNote(item, rawName) {
+        const name = sanitizeNoteName(rawName);
+        if (!name) throw new Error("新名字是空的");
+        if (!item) throw new Error("没选中笔记");
+        const vault = this.app.vault;
+        const fm = this.app.fileManager;
+        const oldPath = item.path;
+        const oldDir = String(item.dirRel || "");
+        const file = item.file || (vault.getAbstractFileByPath ? vault.getAbstractFileByPath(oldPath) : null);
+        if (!file) throw new Error("找不到这篇笔记：" + oldPath);
+        const renameOne = async (target, to) => {
+            if (fm && typeof fm.renameFile === "function") return fm.renameFile(target, to);
+            if (vault && typeof vault.rename === "function") return vault.rename(target, to);
+            throw new Error("当前环境不支持改名");
+        };
+        const carrier = this.noteCarrier(item);
+        const withFolder = carrier.kind === "folder" || this.isExclusiveNoteDir(item, oldDir);
+        let newPath = oldPath;
+        if (!withFolder) {
+            /* 共享目录（里面还有别的笔记 / 子目录）：只改 md 文件名 */
+            newPath = (oldDir ? oldDir + "/" : "") + name + ".md";
+            if (newPath === oldPath) { new obsidian_1.Notice("名字没变"); return oldPath; }
+            if (vault.getAbstractFileByPath && vault.getAbstractFileByPath(newPath)) {
+                throw new Error("已经有同名笔记：" + newPath);
+            }
+            await renameOne(file, newPath);
+        } else {
+            const cut = oldDir.lastIndexOf("/");
+            const parent = cut >= 0 ? oldDir.slice(0, cut) : "";
+            const newDir = (parent ? parent + "/" : "") + name;
+            newPath = newDir + "/" + name + ".md";
+            if (newDir === oldDir && newPath === oldPath) { new obsidian_1.Notice("名字没变"); return oldPath; }
+            if (newDir !== oldDir && vault.getAbstractFileByPath && vault.getAbstractFileByPath(newDir)) {
+                throw new Error("已经有同名文件夹：" + newDir);
+            }
+            if (newPath !== oldPath && vault.getAbstractFileByPath && vault.getAbstractFileByPath(newPath)) {
+                throw new Error("已经有同名笔记：" + newPath);
+            }
+            /* 先改 md 名（还在旧目录里，路径好算），再改整个文章文件夹名（连 files/ 一起搬） */
+            const renamedMd = oldDir + "/" + name + ".md";
+            if (renamedMd !== oldPath) await renameOne(file, renamedMd);
+            if (newDir !== oldDir) {
+                const folder = vault.getAbstractFileByPath(oldDir);
+                if (!folder) throw new Error("找不到文章文件夹：" + oldDir);
+                await renameOne(folder, newDir);
+            }
+        }
+        if (this.plugin && typeof this.plugin.rekeyMeta === "function") this.plugin.rekeyMeta(oldPath, newPath);
+        if (this.index && this.index.markDirty) this.index.markDirty();
+        this.render();
+        new obsidian_1.Notice("已改名：" + oldPath + " → " + newPath);
+        return newPath;
     }
 
     confirmDeleteNote(item) {
@@ -4243,12 +4679,416 @@ class FinderPanel {
     }
 }
 
+/* ---------------- AI 问答（本地 Ollama，4.18.0） ----------------
+ * AI · RAG 面板顶栏的 AI 按钮打开后：先跑本地 RAG 检索（ONNX 向量 + BM25），
+ * 再把命中的片段（按篇数 / 字数上限截取）交给本机 Ollama 的 /api/chat 作答。
+ *   - 回答里用 [1][2] 标引用，编号和下面结果卡片的 [1][2] 前缀一一对应；
+ *   - 请求走 Obsidian 的 requestUrl（主进程发出，不受渲染进程 CORS 限制），只连设置里的本机地址；
+ *   - 只用检索到的笔记片段作答，片段不够就让模型直说没记到（提示词里写死）。
+ * 纯函数（normalizeAiSettings / buildAiContext / buildAiMessages / parseOllamaChat）都在这里，离线可测。 */
+
+const AI_DEFAULTS = {
+    baseUrl: "http://127.0.0.1:11434",
+    model: "qwen3:8b",
+    think: false,
+    numCtx: 8192,
+    maxTokens: 700,
+    contextNotes: 5,
+    contextChars: 5000,
+    promptRag: "",
+    promptPlain: "",
+    stream: false,
+    useMeta: true,
+};
+
+function normalizeAiSettings(raw) {
+    const s = raw && typeof raw === "object" ? raw : {};
+    let baseUrl = String(s.aiBaseUrl != null ? s.aiBaseUrl : AI_DEFAULTS.baseUrl).trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/[^\s]+$/i.test(baseUrl)) baseUrl = AI_DEFAULTS.baseUrl;
+    const model = String(s.aiModel != null ? s.aiModel : AI_DEFAULTS.model).trim() || AI_DEFAULTS.model;
+    const clampInt = (v, lo, hi, def) => {
+        if (v == null || v === "") return def;
+        const n = Number(v);
+        if (!isFinite(n)) return def;
+        return Math.max(lo, Math.min(hi, Math.round(n)));
+    };
+    const think = s.aiThink === true || s.aiThink === "true" || s.aiThink === 1;
+    const promptText = (v) => String(v == null ? "" : v).trim().slice(0, 8000);
+    const stream = s.aiStream === true || s.aiStream === "true" || s.aiStream === 1;
+    const useMeta = !(s.aiUseMeta === false || s.aiUseMeta === "false" || s.aiUseMeta === 0);
+    return {
+        baseUrl,
+        model,
+        think,
+        numCtx: clampInt(s.aiNumCtx, 1024, 131072, AI_DEFAULTS.numCtx),
+        maxTokens: clampInt(s.aiMaxTokens, 64, 4096, AI_DEFAULTS.maxTokens),
+        contextNotes: clampInt(s.aiContextNotes, 1, 30, AI_DEFAULTS.contextNotes),
+        contextChars: clampInt(s.aiContextChars, 500, 40000, AI_DEFAULTS.contextChars),
+        promptRag: promptText(s.aiPromptRag),
+        promptPlain: promptText(s.aiPromptPlain),
+        stream,
+        useMeta,
+    };
+}
+
+/* 喂给模型的字数上限再按 num_ctx 封顶：中英文 token/字 大约 0.3~0.7，取 1.2 倍给系统提示、问题和回答留位置 */
+function aiContextCharBudget(cfg) {
+    const c = cfg || AI_DEFAULTS;
+    const byCtx = Math.floor((Number(c.numCtx) || AI_DEFAULTS.numCtx) * 1.2);
+    return Math.max(500, Math.min(Number(c.contextChars) || AI_DEFAULTS.contextChars, byCtx));
+}
+
+/* 4.22.0 耗时文案：<1 秒用毫秒，1~10 秒 1 位小数，≥10 秒取整（只显示两段耗时用，不做总时间） */
+function fmtDuration(ms) {
+    const n = Math.max(0, Number(ms) || 0);
+    if (n < 1000) return Math.round(n) + " 毫秒";
+    if (n < 10000) return (n / 1000).toFixed(1) + " 秒";
+    return Math.round(n / 1000) + " 秒";
+}
+
+/* 内置的两段 system 提示词（4.20.0 起可在设置里用自定义提示词覆盖；留空仍用这里）。
+ * 导出给设置页当 placeholder 与测试用。 */
+const AI_PROMPT_RAG_DEFAULT = [
+    "你是用户个人 Obsidian 笔记库的问答助手。下面是从用户自己写的笔记里检索到的片段，编号 [1]…[n]，每段开头是《文章名》。",
+    "回答规则：",
+    "1. 只根据这些片段作答；片段里没有的信息就直接说「笔记里没有找到相关内容」，不要编造，也不要用片段之外的知识补全。",
+    "2. 引用片段时在相应句子后面标 [编号]（如 [1]、[1][3]），编号必须和片段对得上。",
+    "3. 用简体中文，先给结论再列要点；不要整段复述原文，尽量控制在 400 字以内（问题确实需要更长时可以超）。",
+    "4. 可以用 Markdown（加粗、列表、代码块）；命令、配置项、报错码按笔记原样写。",
+].join("\n");
+
+const AI_PROMPT_PLAIN_DEFAULT = [
+    "你是用户的技术问答助手。这次没有提供任何笔记片段，请直接凭你自己的知识回答。",
+    "回答规则：",
+    "1. 用简体中文，先给结论再列要点（2~4 条），尽量控制在 300 字以内；",
+    "2. 不确定或可能过时的细节要直说，不要编造具体版本号、参数或命令；",
+    "3. 可以用 Markdown（加粗、列表、代码块）；命令、配置项按常规写法写。",
+].join("\n");
+
+/* 检索结果 -> 给模型的参考片段。
+ * 返回 { notes: [{ n, rel, name, text }], text, chars, truncated }；n 从 1 开始，
+ * 只有真的有片段（chunks 非空）的文章才占号，结果卡片上的 [n] 用同一个口径。
+ * 4.21.0 撤回时效注入（用户：过时也没关系）：头部固定 [n] 《文章名》，不再带（时效：…）。 */
+function buildAiContext(results, opts) {
+    const o = opts || {};
+    const maxNotes = Math.max(1, Math.round(Number(o.maxNotes) || AI_DEFAULTS.contextNotes));
+    const maxChars = Math.max(200, Math.round(Number(o.maxChars) || AI_DEFAULTS.contextChars));
+    const notes = [];
+    let used = 0;
+    let truncated = false;
+    const list = Array.isArray(results) ? results : [];
+    for (const r of list) {
+        if (!r || !r.rel) continue;
+        if (notes.length >= maxNotes) { truncated = true; break; }
+        const chunks = Array.isArray(r.chunks) ? r.chunks : [];
+        const parts = [];
+        for (const c of chunks) {
+            if (!c) continue;
+            const t = String(c.text == null ? "" : c.text).trim();
+            if (!t) continue;
+            const h = String(c.heading || "").trim();
+            parts.push(c.kind === "body" && h ? "【" + h + "】\n" + t : t);
+        }
+        let text = parts.join("\n…\n").trim();
+        if (!text) continue;
+        const room = maxChars - used;
+        if (room <= 80) { truncated = true; break; }
+        if (text.length > room) { text = text.slice(0, room) + "…（截断）"; truncated = true; }
+        used += text.length;
+        const name = String(r.name || String(r.rel).split("/").pop().replace(/\.md$/i, ""));
+        notes.push({ n: notes.length + 1, rel: r.rel, name, text });
+        if (truncated) break;
+    }
+    const text = notes.map((x) => "[" + x.n + "] 《" + x.name + "》\n" + x.text).join("\n\n");
+    return { notes, text, chars: used, truncated };
+}
+
+function buildAiMessages(question, context, opts) {
+    const q = String(question == null ? "" : question).trim();
+    const ctxText = String((context && context.text) || "").trim();
+    const custom = opts && typeof opts.promptRag === "string" ? opts.promptRag.trim() : "";
+    const system = custom || AI_PROMPT_RAG_DEFAULT;
+    const user = "【笔记片段】\n" + (ctxText || "（空）") + "\n\n【问题】\n" + q;
+    return [
+        { role: "system", content: system },
+        { role: "user", content: user },
+    ];
+}
+
+/* 没有笔记片段的「纯模型作答」提示词（4.19.0：顶栏 RAG 开关关着 / 没就绪时用）。
+ * 不喂任何文章，直接让模型凭自己的知识答；规则更保守一点（不确定要明说、别编具体数字）。
+ * 4.20.0：opts.promptPlain 非空时用它覆盖内置提示词。 */
+function buildAiMessagesPlain(question, opts) {
+    const q = String(question == null ? "" : question).trim();
+    const custom = opts && typeof opts.promptPlain === "string" ? opts.promptPlain.trim() : "";
+    const system = custom || AI_PROMPT_PLAIN_DEFAULT;
+    return [
+        { role: "system", content: system },
+        { role: "user", content: q },
+    ];
+}
+
+/* 模型偶尔自己把思考段用 think 标签写进 content：剥掉，答句才干净 */
+function stripThinkTags(text) {
+    return String(text == null ? "" : text).replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+function parseOllamaChat(data) {
+    const d = data && typeof data === "object" ? data : {};
+    const msg = d.message && typeof d.message === "object" ? d.message : null;
+    const raw = msg && msg.content != null ? String(msg.content) : (d.response != null ? String(d.response) : "");
+    return {
+        answer: stripThinkTags(raw),
+        thinking: msg && msg.thinking != null ? String(msg.thinking) : "",
+        stats: {
+            promptTokens: Number(d.prompt_eval_count) || 0,
+            evalTokens: Number(d.eval_count) || 0,
+            totalMs: Math.round((Number(d.total_duration) || 0) / 1e6),
+            loadMs: Math.round((Number(d.load_duration) || 0) / 1e6),
+            evalMs: Math.round((Number(d.eval_duration) || 0) / 1e6),
+        },
+    };
+}
+
+function obsidianRequest(opts) {
+    const rq = obsidian_1.requestUrl;
+    if (typeof rq !== "function") return Promise.reject(new Error("当前环境没有 requestUrl"));
+    try { return Promise.resolve(rq(opts)); } catch (e) { return Promise.reject(e); }
+}
+
+function withTimeout(promise, ms, message) {
+    let timer = 0;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message || "请求超时")), ms);
+    });
+    const done = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+    return Promise.race([promise, timeout]).then((v) => { done(); return v; }, (e) => { done(); throw e; });
+}
+
+function readJsonBody(res) {
+    if (!res) return null;
+    try { if (res.json) return res.json; } catch (e) { }
+    try { if (typeof res.text === "string" && res.text) return JSON.parse(res.text); } catch (e) { }
+    return null;
+}
+
+/* 发一次 Ollama /api/chat（非流式）。成功返回 parseOllamaChat 的结果，失败抛带中文说明的 Error。 */
+async function aiChatOllama(cfg, messages, opts) {
+    const o = opts || {};
+    const timeoutMs = Math.max(1000, Number(o.timeoutMs) || 180000);
+    const body = {
+        model: cfg.model,
+        messages,
+        stream: false,
+        think: !!cfg.think,
+        options: {
+            temperature: 0.3,
+            num_ctx: cfg.numCtx,
+            num_predict: cfg.maxTokens,
+        },
+    };
+    let res;
+    try {
+        res = await withTimeout(obsidianRequest({
+            url: cfg.baseUrl + "/api/chat",
+            method: "POST",
+            contentType: "application/json",
+            body: JSON.stringify(body),
+            throw: false,
+        }), timeoutMs, "生成超时");
+    } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (/生成超时/.test(msg)) {
+            throw new Error("本地模型 " + Math.round(timeoutMs / 1000) + " 秒没答完（超时）。可以关掉「深度思考」、把「回答上限」调小，或换更小的模型");
+        }
+        throw new Error("连不上 Ollama（" + cfg.baseUrl + "）：" + msg + "。确认 Ollama 正在运行、设置里的地址 / 模型名正确");
+    }
+    const status = Number(res && res.status) || 0;
+    const data = readJsonBody(res);
+    const rawErr = String((data && data.error) || (res && typeof res.text === "string" ? res.text : "") || "").trim();
+    if (status >= 400 || (data && data.error)) {
+        if (/not found|does not exist|try pulling|pull/i.test(rawErr)) {
+            throw new Error("Ollama 里没有模型「" + cfg.model + "」（先在终端 ollama pull " + cfg.model + "，或在设置里换成本机已有的模型）");
+        }
+        throw new Error("Ollama 返回 " + (status || "错误") + "：" + (rawErr ? rawErr.slice(0, 200) : "空响应"));
+    }
+    if (!data || (!data.message && data.response == null)) throw new Error("Ollama 返回格式不对（没有 message）");
+    return parseOllamaChat(data);
+}
+
+/* —— 4.21.0：元数据总开关 ——
+ * 关掉后 AI 不读 metadata.json：把检索结果里的元数据块（kind:"meta"）剥掉，只留正文片段。
+ * 元数据块仍留在索引里参与召回（检索结果卡片也不变），只是不喂给模型。 */
+function stripMetaChunks(results) {
+    const list = Array.isArray(results) ? results : [];
+    const out = [];
+    for (const r of list) {
+        if (!r) continue;
+        const chunks = (Array.isArray(r.chunks) ? r.chunks : []).filter((c) => c && c.kind !== "meta");
+        if (!chunks.length) continue;
+        out.push(Object.assign({}, r, { chunks }));
+    }
+    return out;
+}
+
+/* —— 4.21.0：流式（可选，默认关）——
+ * Ollama /api/chat 带 stream:true 时每行一个 JSON（NDJSON）：{"message":{"content":"…","thinking":"…"},"done":false}，
+ * 最后一行 {"done":true,"prompt_eval_count":…}。这里是一个纯解析器：push 任意切分的文本块，finish 收尾。 */
+function createOllamaStreamParser() {
+    const state = {
+        answer: "",
+        thinking: "",
+        stats: { promptTokens: 0, evalTokens: 0, totalMs: 0, loadMs: 0, evalMs: 0 },
+        done: false,
+        lines: 0,
+    };
+    let buf = "";
+    const handleLine = (line) => {
+        const t = String(line == null ? "" : line).trim();
+        if (!t) return;
+        let obj = null;
+        try { obj = JSON.parse(t); } catch (e) { return; }     // 坏行忽略，不打断整条流
+        if (!obj || typeof obj !== "object") return;
+        state.lines += 1;
+        if (obj.error) {
+            const err = new Error(String(obj.error));
+            err.code = "HTTP_ERR";
+            throw err;
+        }
+        const msg = obj.message && typeof obj.message === "object" ? obj.message : null;
+        if (msg) {
+            if (msg.content != null && msg.content !== "") state.answer += String(msg.content);
+            if (msg.thinking != null && msg.thinking !== "") state.thinking += String(msg.thinking);
+        }
+        if (obj.done) {
+            state.done = true;
+            state.stats = {
+                promptTokens: Number(obj.prompt_eval_count) || 0,
+                evalTokens: Number(obj.eval_count) || 0,
+                totalMs: Math.round((Number(obj.total_duration) || 0) / 1e6),
+                loadMs: Math.round((Number(obj.load_duration) || 0) / 1e6),
+                evalMs: Math.round((Number(obj.eval_duration) || 0) / 1e6),
+            };
+        }
+    };
+    return {
+        state,
+        push(text) {
+            buf += String(text == null ? "" : text);
+            let idx;
+            while ((idx = buf.indexOf("\n")) >= 0) {
+                const line = buf.slice(0, idx);
+                buf = buf.slice(idx + 1);
+                handleLine(line);
+            }
+        },
+        finish() {
+            if (buf.trim()) { const rest = buf; buf = ""; handleLine(rest); }
+            return state;
+        },
+    };
+}
+
+/* 流式 /api/chat（stream:true）：fetch + ReadableStream 读 NDJSON，onDelta({answer, thinking}) 给累计文本。
+ * 抛带 code 的 Error：NO_STREAM（没 fetch / 读不了流 → 调用方退回非流式）、NETWORK（fetch 自己抛，多为 CORS 或连不上 → 也退回非流式看真实错误）、TIMEOUT、HTTP_ERR。 */
+async function aiChatOllamaStream(cfg, messages, opts) {
+    const o = opts || {};
+    const timeoutMs = Math.max(1000, Number(o.timeoutMs) || 180000);
+    const f = typeof fetch === "function" ? fetch : null;
+    if (!f) { const err = new Error("当前环境没有 fetch，无法流式请求"); err.code = "NO_STREAM"; throw err; }
+    const body = {
+        model: cfg.model,
+        messages,
+        stream: true,
+        think: !!cfg.think,
+        options: { temperature: 0.3, num_ctx: cfg.numCtx, num_predict: cfg.maxTokens },
+    };
+    let ctrl = null;
+    try { ctrl = typeof AbortController === "function" ? new AbortController() : null; } catch (e) { ctrl = null; }
+    let timedOut = false;
+    let timer = 0;
+    if (ctrl) {
+        timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { } }, timeoutMs);
+        try { if (timer && typeof timer.unref === "function") timer.unref(); } catch (e) { }
+    }
+    const clear = () => { if (timer) { try { clearTimeout(timer); } catch (e) { } timer = 0; } };
+    let res = null;
+    try {
+        res = await f(cfg.baseUrl + "/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: ctrl ? ctrl.signal : undefined,
+        });
+    } catch (e) {
+        clear();
+        if (timedOut || (e && e.name === "AbortError")) { const err = new Error("生成超时"); err.code = "TIMEOUT"; throw err; }
+        const err = new Error("连不上 Ollama（" + cfg.baseUrl + "）：" + String((e && e.message) || e));
+        err.code = "NETWORK";
+        throw err;
+    }
+    const status = Number(res && res.status) || 0;
+    if (status >= 400) {
+        let txt = "";
+        try { txt = await res.text(); } catch (e) { txt = ""; }
+        let data = null;
+        try { data = JSON.parse(txt); } catch (e) { data = null; }
+        clear();
+        const rawErr = String((data && data.error) || txt || "").trim();
+        const err = new Error(/not found|does not exist|try pulling|pull/i.test(rawErr)
+            ? "Ollama 里没有模型「" + cfg.model + "」（先在终端 ollama pull " + cfg.model + "，或在设置里换成本机已有的模型）"
+            : "Ollama 返回 " + (status || "错误") + "：" + (rawErr ? rawErr.slice(0, 200) : "空响应"));
+        err.code = "HTTP_ERR";
+        throw err;
+    }
+    const rd = res && res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
+    if (!rd) {
+        clear();
+        const err = new Error("当前环境不支持读取响应流");
+        err.code = "NO_STREAM";
+        throw err;
+    }
+    const dec = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
+    const parser = createOllamaStreamParser();
+    let lastEmit = 0;
+    const emit = (force) => {
+        if (typeof o.onDelta !== "function") return;
+        const now = Date.now();
+        if (!force && now - lastEmit < 40) return;
+        lastEmit = now;
+        try { o.onDelta({ answer: parser.state.answer, thinking: parser.state.thinking }); } catch (e) { }
+    };
+    try {
+        while (true) {
+            const step = await rd.read();
+            if (!step || step.done) break;
+            const chunk = step.value;
+            const text = dec ? dec.decode(chunk, { stream: true }) : String(chunk == null ? "" : chunk);
+            parser.push(text);
+            emit(false);
+        }
+        parser.finish();
+        emit(true);
+    } catch (e) {
+        clear();
+        if (timedOut || (e && e.name === "AbortError")) { const err = new Error("生成超时"); err.code = "TIMEOUT"; throw err; }
+        throw e;
+    }
+    clear();
+    const st = parser.state;
+    return { answer: stripThinkTags(st.answer), thinking: st.thinking, stats: st.stats, streamed: true };
+}
+
 /* ---------------- AI · RAG 面板（4.9.0） ----------------
  * 左侧栏第二个标签页（和「files-diy」整理页并排）：
- *   顶栏一条 RAG 检索条 + RAG / AI 启停 / 设置齿轮；下面是常驻结果区。
+ *   顶栏一条 RAG 检索条 + RAG / 重建RAG / AI 问答开关 / 设置齿轮；下面是常驻结果区。
  * 整理页只管目录树 / 筛选 / 格式校验，不再放 RAG 条 —— 两边操作节奏不同
  *（整理是连续点很多下，检索是问一句读一串），拆开后各自保留输入与结果，
- * 也不用再靠「在搜索框打字就退回目录树」。引擎 / 索引 / RAG 设置仍在插件层共用。 */
+ * 也不用再靠「在搜索框打字就退回目录树」。引擎 / 索引 / RAG 设置仍在插件层共用。
+ * 4.19.0：顶栏拆三行（搜索框一行；RAG 开关 + 重建RAG + 齿轮一行；AI 开关一行），
+ * 两个开关用边框颜色当连通指示灯：绿=服务连通、红=不通（红框开不起来，永远不会实心）。 */
+const RAG_HEALTH_POLL_MS = 15000;
+
 class RagPanel {
     constructor(host) {
         this.app = host.app;
@@ -4263,7 +5103,33 @@ class RagPanel {
         this.ragCode = "";
         this.ragRows = [];
         this.ragBuildInfo = null;
+        this.ragBuiltInfo = null;       // 手动「重建RAG」完成后的摘要（结果区展示）
+        this.ragRebuildBtn = null;      // 顶栏「重建RAG」按钮（紧挨 RAG 按钮）
         this._ragSeq = 0;
+        /* AI 问答（4.18.0）：ragState 管检索，aiState 管本地模型作答；两个序号互不干扰 */
+        this.aiState = "idle";           // idle | loading | done | error
+        this.aiAnswer = "";
+        this.aiError = "";
+        this.aiMeta = null;              // { model, ms, notes, sources:[{n,rel,name}], truncated, stats }
+        this.aiSeq = 0;
+        this._aiPromise = null;
+        /* 连通性指示灯（4.19.0）：null = 还没检测完；true = 服务就绪（绿）；false = 不通（红框、开不起来） */
+        this.ragHealthy = null;
+        this.ragHealthReason = "";
+        this.aiHealthy = null;
+        this.aiHealthReason = "";
+        this._healthTimer = 0;
+        this._ragHealthSeq = 0;
+        this._aiHealthSeq = 0;
+        this._lastHealthAt = 0;
+        this.aiPlain = false;            // true = 这次没查笔记（RAG 关着 / 没就绪，纯 AI 回答）
+        /* 4.21.0：流式输出（默认关）+ 元数据总开关（默认开）两个顶栏按钮；aiStreamText = 流式已到的部分 */
+        this.aiStreamText = "";
+        this._aiStreamTimer = 0;
+        this.aiStreamBtn = null;
+        this.aiMetaBtn = null;
+        /* 4.22.0：耗时显示 —— 只记 RAG 总耗时（检索到出结果；AI 那段看 aiMeta.ms），不算总时间 */
+        this.ragMs = 0;
     }
 
     get settings() { return this.plugin.settings; }
@@ -4277,8 +5143,13 @@ class RagPanel {
         root.addClass("qf-ai-panel");
         if (this.compact) root.addClass("is-compact");
 
-        /* 顶栏：检索条 ＋ RAG（跑检索）/ AI（启停开关）/ 设置（RAG 设置弹窗） */
+        /* 顶栏三行（4.19.0）：
+         *   第 1 行：搜索框独占整行；
+         *   第 2 行：RAG 开关 + 重建RAG + RAG 设置齿轮；
+         *   第 3 行：AI 开关。
+         * 两个开关的边框色 = 服务连通状态（绿=连通、红=不通、灰=检测中）；开启且连通才实心绿。 */
         const ragRow = root.createDiv({ cls: "qf-head qf-ragbar" });
+        this.ragBar = ragRow;
         this.ragInput = ragRow.createEl("input", {
             type: "text",
             cls: "qf-input qf-rag-input",
@@ -4292,28 +5163,33 @@ class RagPanel {
             if (!e) return;
             if (e.key === "Enter") {
                 if (e.preventDefault) e.preventDefault();
-                void this.runRagSearch();
+                void this.submitQuestion();
             }
         });
-        this.ragBtn = ragRow.createEl("button", {
-            cls: "qf-rag-btn",
+
+        const opsRow = ragRow.createDiv({ cls: "qf-ragbar-row qf-ragbar-rag" });
+        this.ragOpsRow = opsRow;
+        this.ragBtn = opsRow.createEl("button", {
+            cls: "qf-rag-btn qf-rag-toggle",
             text: "RAG",
-            attr: { "aria-label": "RAG 本地检索", title: "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）" },
+            attr: { "aria-label": "RAG 开关", title: "RAG 开关（默认开启）" },
         });
         this.ragBtn.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
-            void this.runRagSearch();
+            this.toggleRag();
         });
-        this.aiBtn = ragRow.createEl("button", {
-            cls: "qf-rag-btn qf-ai-toggle",
-            text: "AI",
-            attr: { "aria-label": "AI 启停", title: "AI 启停开关（状态会记住）；AI 问答接口地址尚未接入，当前检索仍走本地 RAG" },
+        /* 索引只由用户手动重建（4.15.0）：检索时不再自动重建，按钮就在 RAG 开关右边 */
+        this.ragRebuildBtn = opsRow.createEl("button", {
+            cls: "qf-rag-btn qf-rag-rebuild-btn",
+            text: "重建RAG",
+            attr: { "aria-label": "重建 RAG 索引", title: "手动重建 RAG 索引" },
         });
-        this.aiBtn.addEventListener("click", (e) => {
+        this.ragRebuildBtn.addEventListener("click", (e) => {
             if (e && e.preventDefault) e.preventDefault();
-            this.toggleAi();
+            if (this.ragState === "loading" && this.ragBuildInfo) return;     // 正在建，别叠第二次
+            void this.rebuildRagThenSearch();
         });
-        this.ragSetBtn = ragRow.createEl("button", {
+        this.ragSetBtn = opsRow.createEl("button", {
             cls: "qf-rag-set-btn",
             attr: { "aria-label": "RAG 设置", title: "RAG 设置：自定义索引哪些元数据字段与取值范围" },
         });
@@ -4323,6 +5199,37 @@ class RagPanel {
             this.openRagSettings();
         });
 
+        const aiRow = ragRow.createDiv({ cls: "qf-ragbar-row qf-ragbar-ai" });
+        this.aiRow = aiRow;
+        this.aiBtn = aiRow.createEl("button", {
+            cls: "qf-rag-btn qf-ai-toggle",
+            text: "AI",
+            attr: { "aria-label": "AI 开关", title: "AI 开关（本地 Ollama）" },
+        });
+        this.aiBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleAi();
+        });
+        /* 4.21.0：AI 行右侧两个小开关 —— 「流式」（默认关）与「元数据」总开关（默认开） */
+        this.aiStreamBtn = aiRow.createEl("button", {
+            cls: "qf-rag-btn qf-ai-aux-btn qf-ai-stream-toggle",
+            text: "流式",
+            attr: { "aria-label": "流式输出开关", title: "流式输出（默认关）" },
+        });
+        this.aiStreamBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleAiStream();
+        });
+        this.aiMetaBtn = aiRow.createEl("button", {
+            cls: "qf-rag-btn qf-ai-aux-btn qf-ai-meta-toggle",
+            text: "元数据",
+            attr: { "aria-label": "元数据读取总开关", title: "AI 读取元数据（总开关，默认开）" },
+        });
+        this.aiMetaBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.toggleAiMeta();
+        });
+
         /* 结果区常驻（空态 / 引导 / 检索结果 / 错误都在这里） */
         this.body = root.createDiv({ cls: "qf-body qf-rag-body" });
         this.body.addEventListener("contextmenu", (e) => {
@@ -4330,11 +5237,16 @@ class RagPanel {
         });
 
         this.render();
+        this.startHealthWatch();
     }
 
     destroy() {
         this.destroyed = true;
         this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
+        this.aiSeq = (this.aiSeq || 0) + 1;          // 也作废还在飞的 AI 作答
+        this._ragHealthSeq = (this._ragHealthSeq || 0) + 1;
+        this._aiHealthSeq = (this._aiHealthSeq || 0) + 1;
+        if (this._healthTimer) { try { clearTimeout(this._healthTimer); } catch (e) { } this._healthTimer = 0; }
         this.ragRows = [];
     }
 
@@ -4342,69 +5254,293 @@ class RagPanel {
         if (this.ragInput && this.ragInput.focus) this.ragInput.focus();
     }
 
-    /* 外部刷新（文件 / 设置变化）：只对齐顶栏状态，不打断在飞的检索或已有结果 */
+    /* 外部刷新（文件 / 设置变化）：只对齐顶栏状态，不打断在飞的检索或已有结果；
+     * 距上次检测超过 4 秒时顺手补测一次连通性（防刷新风暴：不会每次刷盘都去 ping Ollama）。 */
     refresh() {
-        if (!this.destroyed) this.paintRagBar();
+        if (this.destroyed) return;
+        this.paintRagBar();
+        if (!this._lastHealthAt || Date.now() - this._lastHealthAt > 4000) void this.checkHealth();
     }
 
-    /* ---------- 顶栏：RAG 检索 / AI 启停 / RAG 设置 ---------- */
+    /* ---------- 顶栏：RAG 开关 / 重建RAG / AI 开关（4.19.0 带连通灯） ---------- */
 
     paintRagBar() {
+        const ragOn = !(this.settings && this.settings.ragEnabled === false);
         const aiOn = !!(this.settings && this.settings.aiEnabled);
+        const aiCfg = normalizeAiSettings(this.settings);
+        const ragOk = this.ragHealthy === true;
+        const ragBad = this.ragHealthy === false;
+        const aiOk = this.aiHealthy === true;
+        const aiBad = this.aiHealthy === false;
         if (this.ragBtn) {
-            this.ragBtn.toggleClass("is-on", this.ragState === "loading" || this.ragState === "done");
-            this.ragBtn.title = this.ragState === "done"
-                ? "RAG 本地检索 · 再点一次重跑当前问题"
-                : "RAG 本地检索：用自然语言找文章（离线 ONNX 向量 + BM25）";
+            this.ragBtn.toggleClass("is-ok", ragOk);
+            this.ragBtn.toggleClass("is-bad", ragBad);
+            this.ragBtn.toggleClass("is-on", ragOn && !ragBad);
+            const status = ragBad ? ("RAG 服务未就绪：" + (this.ragHealthReason || "原因未知"))
+                : ragOk ? "RAG 服务正常（本地 ONNX 向量 + BM25）" : "RAG 服务检测中…";
+            this.ragBtn.title = "RAG 开关：" + (ragBad ? "无法开启（红框）" : (ragOn ? "已开启" : "已关闭")) + "\n" + status +
+                (ragBad ? "\n点一下重新检测；服务恢复正常前开不了"
+                    : ragOn ? "\n点一下关闭：回车不再查笔记（只走 AI 直接作答）"
+                        : "\n点一下开启：回车先查笔记");
+        }
+        if (this.ragRebuildBtn) {
+            const building = this.ragState === "loading" && !!this.ragBuildInfo;
+            const dirty = !building && !!(this.plugin && this.plugin._ragDirty);
+            this.ragRebuildBtn.toggleClass("is-dirty", dirty);
+            this.ragRebuildBtn.toggleClass("is-busy", building);
+            this.ragRebuildBtn.title = building
+                ? "正在重建 RAG 索引…"
+                : dirty
+                    ? "文章 / 元数据有改动，索引不是最新：点我手动重建"
+                    : "手动重建 RAG 索引（只重算变化的文章与文本块；检索时不会自动重建）";
         }
         if (this.aiBtn) {
-            this.aiBtn.toggleClass("is-on", aiOn);
-            this.aiBtn.title = (aiOn ? "AI 已开启（点击关闭）" : "AI 已关闭（点击开启）")
-                + "\nAI 问答接口地址尚未接入；回车检索仍走本地 RAG";
+            const aiSolid = aiOn && !aiBad;
+            this.aiBtn.toggleClass("is-ok", aiOk);
+            this.aiBtn.toggleClass("is-bad", aiBad);
+            this.aiBtn.toggleClass("is-on", aiSolid);
+            const status = aiBad ? ("AI 服务未连通：" + (this.aiHealthReason || "原因未知"))
+                : aiOk ? ("AI 服务已连通（" + aiCfg.model + " @ " + aiCfg.baseUrl + "）") : "AI 服务检测中…";
+            this.aiBtn.title = "AI 开关：" + (aiBad ? "无法开启（红框）" : (aiOn ? "已开启" : "已关闭")) + "\n" + status +
+                (aiBad ? "\n点一下重新检测；服务恢复正常前开不了"
+                    : aiOn ? "\n点一下关闭：只做本地 RAG 检索"
+                        : "\n点一下开启：先本地 RAG 检索，再由本地 Ollama 模型（" + aiCfg.model + "）作答，不出本机");
+        }
+        if (this.aiStreamBtn) {
+            const streamOn = !!(this.settings && this.settings.aiStream === true);
+            this.aiStreamBtn.toggleClass("is-on", streamOn);
+            this.aiStreamBtn.title = "流式输出：" + (streamOn ? "已开启（回答逐字显示）" : "已关闭（答完一次性显示）") +
+                "\n点一下" + (streamOn ? "关闭" : "开启") + "；默认关";
+        }
+        if (this.aiMetaBtn) {
+            const metaOn = !(this.settings && this.settings.aiUseMeta === false);
+            this.aiMetaBtn.toggleClass("is-on", metaOn);
+            this.aiMetaBtn.title = "AI 读取元数据：" + (metaOn ? "已开启（元数据块会跟正文一起喂给模型）" : "已关闭（只喂笔记正文，不读 metadata.json 的元数据块）") +
+                "\n点一下" + (metaOn ? "关闭" : "开启") + "；总开关，默认开";
         }
         if (this.ragInput) {
-            const ph = aiOn
-                ? "AI / RAG 查找：一句话提问，回车检索（AI 接口未接入，先用本地 RAG）"
-                : "RAG 语义查找：直接问一句话，回车检索";
+            let ph;
+            if (aiOn && !aiBad) {
+                ph = (ragOn && !ragBad)
+                    ? "AI 问答：问一句，先本地 RAG 检索，再由 Ollama（" + aiCfg.model + "）作答"
+                    : "AI 问答（RAG 已关闭）：问一句，由 Ollama（" + aiCfg.model + "）凭知识直接作答";
+            } else if (ragOn && !ragBad) {
+                ph = "RAG 语义查找：直接问一句话，回车检索";
+            } else if (aiBad) {
+                ph = "AI 服务未连通 —— 先启动 Ollama，或点顶栏 AI / 设置里「测试连接」";
+            } else {
+                ph = "RAG 与 AI 都关着：打开顶栏的开关再问";
+            }
             if (this.ragInput.placeholder !== ph) { try { this.ragInput.placeholder = ph; } catch (e) { } }
         }
     }
 
-    /* AI 按钮：只负责启停（持久化 settings.aiEnabled）。AI 问答接口地址没接，先记录状态。 */
-    toggleAi() {
-        const next = !(this.settings && this.settings.aiEnabled);
-        if (this.settings) this.settings.aiEnabled = next;
+    /* ---------- 连通性检测（4.19.0 指示灯） ----------
+     * 进面板先测一次，之后每 15 秒复测；refresh() 距上次超过 4 秒也会补测。
+     * 插件没提供 ragHealth / aiHealth（离线测试替身 / 旧版）时按「连通」处理。 */
+
+    startHealthWatch() {
+        this._lastHealthAt = Date.now();
+        void this.checkHealth();
+        this.scheduleHealth();
+    }
+
+    scheduleHealth() {
+        if (this.destroyed) return;
+        if (this._healthTimer) { try { clearTimeout(this._healthTimer); } catch (e) { } }
+        const t = setTimeout(() => {
+            this._healthTimer = 0;
+            if (this.destroyed) return;
+            this.checkHealth().then(() => { if (!this.destroyed) this.scheduleHealth(); }, () => { if (!this.destroyed) this.scheduleHealth(); });
+        }, RAG_HEALTH_POLL_MS);
+        try { if (t && typeof t.unref === "function") t.unref(); } catch (e) { }   // Node 测试里不拖住进程
+        this._healthTimer = t;
+    }
+
+    async checkHealth() {
+        if (this.destroyed) return;
+        const prevRag = this.ragHealthy, prevAi = this.aiHealthy;
+        this._lastHealthAt = Date.now();
+        const rseq = (this._ragHealthSeq = (this._ragHealthSeq || 0) + 1);
+        let r = { ok: false, reason: "" };
+        try {
+            if (this.plugin && typeof this.plugin.ragHealth === "function") r = await this.plugin.ragHealth();
+            else r = { ok: !!(this.plugin && this.plugin.ragSearch), reason: "RAG 接口未接入" };
+        } catch (e) { r = { ok: false, reason: String((e && e.message) || e) }; }
+        if (this.destroyed || rseq !== this._ragHealthSeq) return;
+        this.ragHealthy = !!(r && r.ok);
+        this.ragHealthReason = String((r && r.reason) || "");
+
+        const aseq = (this._aiHealthSeq = (this._aiHealthSeq || 0) + 1);
+        let a = { ok: true, reason: "" };
+        try {
+            if (this.plugin && typeof this.plugin.aiHealth === "function") a = await this.plugin.aiHealth();
+        } catch (e) { a = { ok: false, reason: String((e && e.message) || e) }; }
+        if (this.destroyed || aseq !== this._aiHealthSeq) return;
+        this.aiHealthy = !!(a && a.ok);
+        this.aiHealthReason = String((a && a.reason) || "");
+        this._lastHealthAt = Date.now();
+        this.paintRagBar();
+        /* 空闲态的引导文案要跟着连通性变（卡在哪边、红框说明），所以口径变了就重画结果区 */
+        if (this.ragState === "idle" && (prevRag !== this.ragHealthy || prevAi !== this.aiHealthy)) this.renderRagResults();
+    }
+
+    /* RAG 开关（默认开）：开 → 回车先查笔记；关 → 不查笔记（AI 开着就凭知识直接答）。
+     * 红框（服务不通）时点它只重新检测，服务正常前开不起来。 */
+    toggleRag() {
+        const cur = !(this.settings && this.settings.ragEnabled === false);
+        const bad = this.ragHealthy === false;
+        if (cur && !bad) return this._setRagEnabled(false);
+        if (bad) {
+            new obsidian_1.Notice("RAG 服务未就绪：" + (this.ragHealthReason || "原因未知") + "；正在重新检测…");
+            const p = this.checkHealth();
+            if (p && typeof p.then === "function") {
+                p.then(() => { if (!this.destroyed && this.ragHealthy === true) this._setRagEnabled(true); }, () => { });
+            }
+            return false;
+        }
+        return this._setRagEnabled(true);
+    }
+
+    _setRagEnabled(next) {
+        if (this.settings) this.settings.ragEnabled = !!next;
         if (this.plugin && typeof this.plugin.saveSettings === "function") {
             Promise.resolve(this.plugin.saveSettings()).catch(() => { });
         }
         this.paintRagBar();
+        new obsidian_1.Notice(next ? "RAG 已开启：回车先检索笔记" : "RAG 已关闭：回车不再检索笔记");
+        return !!next;
+    }
+
+    /* AI 开关：开/关由 settings.aiEnabled 记；边框色跟连通性走。
+     * 红框（服务不通）时点它只重新检测，通了才恢复实心绿；开不起来。 */
+    toggleAi() {
+        const cur = !!(this.settings && this.settings.aiEnabled);
+        const bad = this.aiHealthy === false;
+        if (cur) {
+            if (bad) {
+                new obsidian_1.Notice("AI 服务未连通：" + (this.aiHealthReason || "原因未知") + "；正在重新检测…");
+                void this.checkHealth();
+                return false;
+            }
+            return this._setAiEnabled(false);
+        }
+        if (bad) {
+            new obsidian_1.Notice("AI 服务未连通：" + (this.aiHealthReason || "原因未知") + "；正在重新检测…");
+            const p = this.checkHealth();
+            if (p && typeof p.then === "function") {
+                p.then(() => { if (!this.destroyed && this.aiHealthy === true) this._setAiEnabled(true); }, () => { });
+            }
+            return false;
+        }
+        return this._setAiEnabled(true);
+    }
+
+    _setAiEnabled(next) {
+        if (this.settings) this.settings.aiEnabled = !!next;
+        if (this.plugin && typeof this.plugin.saveSettings === "function") {
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+        }
+        const cfg = normalizeAiSettings(this.settings);
+        if (!next) {
+            this.aiSeq = (this.aiSeq || 0) + 1;
+            this.aiState = "idle";
+            this.aiAnswer = "";
+            this.aiError = "";
+            this.aiMeta = null;
+            this.aiPlain = false;
+        }
+        this.paintRagBar();
         new obsidian_1.Notice(next
-            ? "AI：已开启（问答接口地址尚未接入，当前先用本地 RAG）"
-            : "AI：已关闭");
+            ? "AI 已开启：先本地 RAG 检索，再由 Ollama（" + cfg.model + "）作答"
+            : "AI 已关闭：只做本地 RAG 检索");
+        if (next && this.ragState === "done" && this.ragQuery && this.ragResults && !this.aiPlain) {
+            void this.runAiAnswer(this.ragQuery, this.ragResults, this._ragSeq);
+        } else if (!next && this.ragState !== "idle") {
+            this.render();
+        }
+        return !!next;
+    }
+
+    /* 流式输出开关（4.21.0，默认关）：开 → 回答逐字显示；关 → 答完一次性显示。只管显示方式，不影响是否作答。 */
+    toggleAiStream() {
+        const next = !(this.settings && this.settings.aiStream === true);
+        if (this.settings) this.settings.aiStream = next;
+        if (this.plugin && typeof this.plugin.saveSettings === "function") {
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+        }
+        this.paintRagBar();
+        new obsidian_1.Notice(next ? "流式输出已开启：回答逐字显示" : "流式输出已关闭：答完一次性显示");
         return next;
     }
 
-    /* 清空当前检索：回到引导态（输入框也清空） */
+    /* 元数据总开关（4.21.0，默认开）：关 → AI 不读 metadata.json（元数据块不喂给模型，只喂正文）。 */
+    toggleAiMeta() {
+        const cur = !(this.settings && this.settings.aiUseMeta === false);
+        const next = !cur;
+        if (this.settings) this.settings.aiUseMeta = next;
+        if (this.plugin && typeof this.plugin.saveSettings === "function") {
+            Promise.resolve(this.plugin.saveSettings()).catch(() => { });
+        }
+        this.paintRagBar();
+        new obsidian_1.Notice(next ? "元数据读取已开启：AI 会读元数据块" : "元数据读取已关闭：AI 只读笔记正文，不读元数据");
+        return next;
+    }
+
+    /* 回车入口：按两个开关 + 连通状态分派。
+     *   RAG 开且连通 → 检索（检索完 AI 开着且连通会自动再作答）
+     *   RAG 关或没就绪、AI 开且连通 → 不查笔记，直接让模型凭知识作答
+     *   都不行 → 说清楚卡在哪边 */
+    async submitQuestion() {
+        const q = String((this.ragInput && this.ragInput.value) || "").trim();
+        if (!q) return this.runRagSearch();          // 空输入走原路径：给「先输入问题」提示
+        const ragOn = !(this.settings && this.settings.ragEnabled === false);
+        const ragBad = this.ragHealthy === false;
+        const aiOn = !!(this.settings && this.settings.aiEnabled);
+        const aiBad = this.aiHealthy === false;
+        if (ragOn && !ragBad) return this.runRagSearch();
+        if (aiOn && !aiBad) return this.runPlainAiAnswer(q);
+        if (ragOn && ragBad) new obsidian_1.Notice("RAG 服务未就绪：" + (this.ragHealthReason || "原因未知") + "（点顶栏 RAG 重新检测，或点「重建RAG」）");
+        else if (aiOn && aiBad) new obsidian_1.Notice("AI 服务未连通：" + (this.aiHealthReason || "原因未知") + "（点顶栏 AI 重新检测）");
+        else new obsidian_1.Notice("RAG 与 AI 都关着：打开顶栏的开关再问");
+        return null;
+    }
+
+    /* 清空当前检索：回到引导态（输入框也清空），不动两个开关与连通状态 */
     clearResults() {
         this._ragSeq = (this._ragSeq || 0) + 1;      // 作废还在飞的检索
+        this.aiSeq = (this.aiSeq || 0) + 1;          // 也作废还在飞的 AI 作答
+        this.aiState = "idle";
+        this.aiAnswer = "";
+        this.aiError = "";
+        this.aiMeta = null;
+        this.aiPlain = false;
+        this.aiStreamText = "";
+        if (this._aiStreamTimer) { try { clearTimeout(this._aiStreamTimer); } catch (e) { } this._aiStreamTimer = 0; }
         this.ragState = "idle";
         this.ragQuery = "";
         this.ragResults = null;
         this.ragError = "";
         this.ragCode = "";
+        this.ragMs = 0;
         this.ragBuildInfo = null;
+        this.ragBuiltInfo = null;
         if (this.ragInput) { try { this.ragInput.value = ""; } catch (e) { } }
         this.render();
         if (this.ragInput && this.ragInput.focus) this.ragInput.focus();
     }
 
-    /* 跑一次 RAG 检索（Enter / RAG 按钮）。返回结果对象（失败 / 空返回 null） */
+    /* 跑一次 RAG 检索。返回结果对象（失败 / 空返回 null）。
+     * 4.19.0 起 RAG 按钮变成开关，回车走 submitQuestion() 再分派到这里；索引仍只在手动「重建RAG」时重建。 */
     async runRagSearch(opts) {
         const q = String((this.ragInput && this.ragInput.value) || "").trim();
         this.ragQuery = q;
         this.ragError = "";
         this.ragCode = "";
+        this.ragMs = 0;
         this.ragBuildInfo = null;
+        this.ragBuiltInfo = null;
+        this.aiPlain = false;
         if (!q) {
             this.ragState = "empty";
             this.ragResults = null;
@@ -4413,27 +5549,187 @@ class RagPanel {
         }
         this.ragState = "loading";
         this.ragResults = null;
+        this.aiSeq = (this.aiSeq || 0) + 1;
+        this.aiState = "idle";
+        this.aiAnswer = "";
+        this.aiError = "";
+        this.aiMeta = null;
+        this.aiPlain = false;
         this.render();
         const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
         try {
             if (!this.plugin || typeof this.plugin.ragSearch !== "function") throw new Error("RAG 引擎未接入");
+            const t0 = Date.now();
             const res = await this.plugin.ragSearch(q, opts);
+            const ragMs = Math.max(0, Date.now() - t0);
             if (this.destroyed || seq !== this._ragSeq) return res;
+            this.ragMs = ragMs;
             this.ragResults = res;
             this.ragState = "done";
-            this.render();
+            this.ragHealthy = true;                  // 检索跑通了 → 指示灯转绿
+            this.ragHealthReason = "";
+            const aiUsable = !!(this.settings && this.settings.aiEnabled) && this.aiHealthy !== false;
+            const list = res && Array.isArray(res.results) ? res.results : [];
+            if (aiUsable && list.length) {
+                /* 先把检索结果画出来（卡片 + 「正在作答」占位），再等模型 */
+                this.aiState = "loading";
+                this.render();
+                await this.runAiAnswer(q, res, seq);
+            } else {
+                this.render();
+            }
             return res;
         } catch (e) {
             if (this.destroyed || seq !== this._ragSeq) return null;
             this.ragError = String((e && e.message) || e);
             this.ragCode = (e && e.code) || "";
+            if (this.ragCode === "NO_INDEX") { this.ragHealthy = false; this.ragHealthReason = "索引还没建立"; }
             this.ragState = "error";
             this.render();
             return null;
         }
     }
 
-    /* 「建立索引 / 重建索引」：在结果区显示进度，建完自动重跑当前检索 */
+    /* AI 作答（4.18.0）：检索结果交插件 aiAsk → 本地 Ollama；回答画在卡片上方，卡片带 [n] 编号。
+     * 失败不吞检索结果：只把回答区换成错误提示 + 配置入口说明。
+     * 4.19.0：opts.plain = true 表示这次没查笔记（RAG 关着 / 没就绪），纯凭模型知识答。 */
+    async runAiAnswer(question, res, ragSeq, opts) {
+        const o = opts || {};
+        const seq = (this.aiSeq = (this.aiSeq || 0) + 1);
+        this.aiState = "loading";
+        this.aiAnswer = "";
+        this.aiError = "";
+        this.aiMeta = null;
+        this.aiStreamText = "";
+        if (this._aiStreamTimer) { try { clearTimeout(this._aiStreamTimer); } catch (e) { } this._aiStreamTimer = 0; }
+        this.render();
+        const live = () => !this.destroyed && seq === this.aiSeq && (!ragSeq || ragSeq === this._ragSeq);
+        const p = (async () => {
+            try {
+                if (!this.plugin || typeof this.plugin.aiAsk !== "function") throw new Error("AI 问答接口未接入（插件缺少 aiAsk）");
+                const aiCfgNow = normalizeAiSettings(this.settings);
+                const askOpts = { plain: !!o.plain, useMeta: aiCfgNow.useMeta };
+                if (aiCfgNow.stream) {
+                    /* 4.21.0 流式：已到的文字放进 aiStreamText，最多每 120ms 重画一次（loading 态直接画出来） */
+                    askOpts.onDelta = (d) => {
+                        if (!live()) return;
+                        this.aiStreamText = String((d && d.answer) || "");
+                        if (this._aiStreamTimer) return;
+                        this._aiStreamTimer = setTimeout(() => {
+                            this._aiStreamTimer = 0;
+                            if (live() && this.aiState === "loading") this.render();
+                        }, 120);
+                    };
+                }
+                const out = await this.plugin.aiAsk(question, res, askOpts);
+                if (!live()) return null;
+                const answer = String((out && out.answer) || "").trim();
+                if (!answer) throw new Error("模型返回了空回答");
+                this.aiAnswer = answer;
+                this.aiStreamText = "";
+                if (this._aiStreamTimer) { try { clearTimeout(this._aiStreamTimer); } catch (e) { } this._aiStreamTimer = 0; }
+                this.aiMeta = {
+                    model: (out && out.model) || normalizeAiSettings(this.settings).model,
+                    ms: Number(out && out.ms) || 0,
+                    notes: Array.isArray(out && out.sources) ? out.sources.length : 0,
+                    sources: Array.isArray(out && out.sources) ? out.sources : [],
+                    truncated: !!(out && out.truncated),
+                    streamed: !!(out && out.streamed),
+                    plain: !!(o.plain || (out && out.plain)),
+                    thinking: String((out && out.thinking) || ""),
+                    stats: (out && out.stats) || null,
+                };
+                this.aiHealthy = true;              // 模型答上了 → AI 指示灯转绿
+                this.aiHealthReason = "";
+                this.aiState = "done";
+                this.render();
+                return out;
+            } catch (e) {
+                if (!live()) return null;
+                const msg = String((e && e.message) || e);
+                this.aiStreamText = "";
+                if (this._aiStreamTimer) { try { clearTimeout(this._aiStreamTimer); } catch (e2) { } this._aiStreamTimer = 0; }
+                this.aiState = "error";
+                this.aiError = msg;
+                /* 连不上 / 模型没装：顺手把 AI 指示灯打红（下一轮健康检测会自己恢复） */
+                if (/连不上 Ollama|没有模型「/.test(msg)) { this.aiHealthy = false; this.aiHealthReason = msg; }
+                this.render();
+                return null;
+            }
+        })();
+        this._aiPromise = p;
+        return p;
+    }
+
+    /* RAG 关着（或没就绪）时的纯 AI 回答（4.19.0）：不查笔记，直接把问题交给本地模型 */
+    async runPlainAiAnswer(question) {
+        const q = String(question == null ? "" : question).trim();
+        if (!q) return null;
+        const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
+        this.ragQuery = q;
+        this.ragError = "";
+        this.ragCode = "";
+        this.ragMs = 0;
+        this.ragBuildInfo = null;
+        this.ragBuiltInfo = null;
+        this.ragResults = { query: q, results: [], stale: false, plain: true };
+        this.ragState = "done";
+        this.aiPlain = true;
+        this.aiState = "loading";
+        this.render();
+        await this.runAiAnswer(q, null, seq, { plain: true });
+        return this.ragResults;
+    }
+
+    /* 回答用 Obsidian 的 MarkdownRenderer 渲染；拿不到（测试 / 老版本）就退成纯文本块 */
+    renderAiMarkdown(el, text) {
+        const body = String(text == null ? "" : text);
+        const MR = obsidian_1.MarkdownRenderer;
+        const comp = typeof obsidian_1.Component === "function" ? new obsidian_1.Component() : null;
+        if (MR && typeof MR.render === "function" && typeof document !== "undefined" && typeof document.createElement === "function") {
+            try {
+                if (comp && typeof comp.load === "function") comp.load();
+                const ret = MR.render(this.app, body, el, "", comp);
+                if (ret && typeof ret.then === "function") {
+                    ret.then(null, () => {
+                        try { el.empty(); el.createDiv({ cls: "qf-ai-answer-plain", text: body }); } catch (e) { }
+                    });
+                }
+                return;
+            } catch (e) { }
+        }
+        el.createDiv({ cls: "qf-ai-answer-plain", text: body });
+    }
+
+    /* 复制 AI 回答（同面板复制走 navigator.clipboard，失败会明确提示） */
+    copyAiAnswer() {
+        const text = String(this.aiAnswer || "");
+        if (!text) { new obsidian_1.Notice("还没有 AI 回答"); return; }
+        const ok = (good) => new obsidian_1.Notice(good ? "AI 回答已复制" : "复制失败，请手动选中复制");
+        try {
+            if (typeof navigator !== "undefined" && navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                const p = navigator.clipboard.writeText(text);
+                if (p && typeof p.then === "function") p.then(() => ok(true), () => ok(false));
+                else ok(true);
+                return;
+            }
+        } catch (e) { }
+        ok(false);
+    }
+
+    /* 「重新生成」（4.20.0，A-4）：用上次的问题 + 检索结果再答一次，不重新检索 / 不重新 embed。
+     * 纯 AI 态（aiPlain 或 res.plain）继续走 plain；正在作答时忽略点击。 */
+    regenerateAiAnswer() {
+        const q = String(this.ragQuery || "").trim();
+        const res = this.ragResults;
+        if (!q || !res) { new obsidian_1.Notice("还没有可以重新生成的问答"); return; }
+        if (this.aiState === "loading") return;
+        const plain = !!(res.plain || this.aiPlain);
+        void this.runAiAnswer(q, plain ? null : res, this._ragSeq, { plain });
+    }
+
+    /* 「重建RAG / 建立索引」：手动重建索引，结果区显示进度。
+     * 建完输入框有词就自动重跑这次检索；没词就留在结果区显示更新摘要（不回空态）。 */
     async rebuildRagThenSearch() {
         if (!this.plugin || typeof this.plugin.buildRagIndex !== "function") {
             new obsidian_1.Notice("RAG 索引接口不可用");
@@ -4442,14 +5738,15 @@ class RagPanel {
         this.ragState = "loading";
         this.ragError = "";
         this.ragCode = "";
+        this.ragBuiltInfo = null;
         this.ragBuildInfo = { phase: "prepare", done: 0, total: 0 };
         this.render();
         const seq = (this._ragSeq = (this._ragSeq || 0) + 1);
         const paint = (done, total, phase) => {
             if (this.destroyed || seq !== this._ragSeq) return;
             this.ragBuildInfo = { phase, done, total };
-            let txt = "正在建立 RAG 索引：读取文章…";
-            if (phase === "embed") txt = "正在建立 RAG 索引：向量化 " + done + " / " + total;
+            let txt = "正在重建 RAG 索引：读取文章…";
+            if (phase === "embed") txt = "正在重建 RAG 索引：向量化 " + done + " / " + total;
             try {
                 if (this.body && typeof this.body.querySelector === "function") {
                     const hint = this.body.querySelector(".qf-rag-hint");
@@ -4457,8 +5754,9 @@ class RagPanel {
                 }
             } catch (e) { }
         };
+        let built = null;
         try {
-            await this.plugin.buildRagIndex({ onProgress: paint });
+            built = await this.plugin.buildRagIndex({ onProgress: paint });
         } catch (e) {
             if (this.destroyed || seq !== this._ragSeq) return null;
             this.ragState = "error";
@@ -4469,7 +5767,17 @@ class RagPanel {
             return null;
         }
         if (this.destroyed || seq !== this._ragSeq) return null;
-        return await this.runRagSearch();
+        this.ragBuildInfo = null;
+        this.ragHealthy = true;                  // 索引建好 → RAG 指示灯转绿
+        this.ragHealthReason = "";
+        const q = String((this.ragInput && this.ragInput.value) || "").trim();
+        if (q) return await this.runRagSearch();
+        this.ragBuiltInfo = built || {};
+        this.ragQuery = "";
+        this.ragResults = null;
+        this.ragState = "built";
+        this.render();
+        return built;
     }
 
     /* 齿轮按钮：RAG 设置弹窗（索引哪些元数据字段 / 时间范围 / 技术深度范围 / topK） */
@@ -4497,6 +5805,17 @@ class RagPanel {
         return null;
     }
 
+    /* 结果卡片上那一行摘要：优先长摘要（AI_summary_long），没有就退到短摘要；都没有返回空串
+     * （这张卡就不出摘要行）。数据来自内存元数据表（files/metadata.json），不读磁盘。 */
+    ragCardSummary(r) {
+        const rel = (r && r.rel) || "";
+        if (!rel) return "";
+        let m = null;
+        try { m = this.plugin && typeof this.plugin.metaOf === "function" ? this.plugin.metaOf(rel) : null; } catch (e) { m = null; }
+        if (!m) return "";
+        return String(m.AI_summary_long || m.AI_summary_short || "").trim();
+    }
+
     openRagResult(r) {
         const rel = r && r.rel;
         if (!rel) return;
@@ -4516,39 +5835,75 @@ class RagPanel {
         this.renderRagResults();
     }
 
-    /* 每篇一张卡片（标题 + 路径 + 命中块），点开文章；没有目录树，结果常驻本页 */
+    /* 每篇一张卡片（标题 + 长摘要），点开文章；没有目录树，结果常驻本页。
+     * 不显示路径，也不再贴命中块 / 正文片段 —— 一行摘要比一堆路径和片段好扫。 */
     renderRagResults() {
         const body = this.body;
         if (!body) return;
         this.ragRows = [];
         body.empty();
+        const aiOn = !!(this.settings && this.settings.aiEnabled);
+        const aiUsable = aiOn && this.aiHealthy !== false;
+        const aiPlain = !!this.aiPlain;
+        const aiCfg = normalizeAiSettings(this.settings);
+        const ragOn = !(this.settings && this.settings.ragEnabled === false);
+        const ragUsable = ragOn && this.ragHealthy !== false;
 
+        const headTitle = aiPlain
+            ? ("AI 问答（未查笔记 · " + aiCfg.model + "）" + (this.ragQuery ? "：「" + this.ragQuery + "」" : ""))
+            : (this.ragQuery
+                ? ((aiUsable ? "AI 问答 · RAG 检索：" : "RAG 检索：") + "「" + this.ragQuery + "」")
+                : (aiUsable ? "AI 问答（本地 Ollama · " + aiCfg.model + "）" : "RAG 本地检索"));
         const top = body.createDiv({ cls: "qf-rag-head" });
-        top.createSpan({
-            cls: "qf-rag-head-title",
-            text: this.ragQuery ? ("RAG 检索：「" + this.ragQuery + "」") : "RAG 本地检索",
-        });
+        top.createSpan({ cls: "qf-rag-head-title", text: headTitle });
         if (this.ragState !== "idle") {
             const clear = top.createEl("button", { cls: "qf-rag-clear", text: "清空" });
             clear.title = "清空当前检索与结果";
             clear.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.clearResults(); });
         }
+        /* 4.22.0 耗时行（RAG 流程 / AI 主流程两段，不算总时间） */
+        this.renderRagTiming(body);
 
         if (this.ragState === "idle") {
-            body.createDiv({
-                cls: "qf-empty",
-                text: "输入一句自然语言问题，回车开始本地检索 —— 离线 ONNX 向量 + BM25 融合排序，不出本机。",
-            });
-            body.createDiv({
-                cls: "qf-rag-hint",
-                text: "点右上角齿轮选择索引哪些元数据字段与取值范围；命中卡片点开即打开对应笔记。也可以直接问配置项名、报错码或文章里的原话。",
-            });
+            let main, hint;
+            if (aiUsable && ragUsable) {
+                main = "输入一句自然语言问题，回车开始 AI 问答 —— 先本地 RAG 检索（ONNX 向量 + BM25），再把命中的片段交给本地 Ollama 模型（" + aiCfg.model + "）作答，不出本机。";
+                hint = "回答只依据命中的笔记片段，并用 [1][2] 标引用、对应下面的卡片编号；片段里没有的它会直说没记到。顶栏的 AI / RAG 开关可随时关掉其中一个。模型地址 / 模型名在 设置 → files-diy → 「AI 问答（本地 Ollama）」。";
+            } else if (aiUsable) {
+                main = "RAG 关着（或未就绪）：输入一句自然语言问题，回车直接由本地 Ollama（" + aiCfg.model + "）凭知识作答，不查笔记。";
+                hint = "想让回答带上笔记里的内容，点顶栏 RAG 打开检索开关；模型地址 / 模型名在 设置 → files-diy → 「AI 问答（本地 Ollama）」。";
+            } else if (ragUsable) {
+                main = "输入一句自然语言问题，回车开始本地检索 —— 离线 ONNX 向量 + BM25 融合排序，不出本机。";
+                hint = "点顶栏齿轮选择索引哪些元数据字段与取值范围；命中卡片点开即打开对应笔记。也可以直接问配置项名、报错码或文章里的原话。";
+            } else {
+                const why = [];
+                if (ragOn && this.ragHealthy === false) why.push("RAG 未就绪：" + (this.ragHealthReason || "原因未知"));
+                if (aiOn && this.aiHealthy === false) why.push("AI 未连通：" + (this.aiHealthReason || "原因未知"));
+                if (!ragOn && !aiOn) why.push("RAG 与 AI 两个开关都关着");
+                main = "现在没法提问：" + (why.join("；") || "服务还在检测中") + "。红框表示服务不通，开关开不起来。";
+                hint = "RAG 未就绪可点顶栏「重建RAG」修复；AI 需要本机 Ollama 正在运行（设置 → files-diy →「AI 问答（本地 Ollama）」里有测试连接）。";
+            }
+            body.createDiv({ cls: "qf-empty", text: main });
+            body.createDiv({ cls: "qf-rag-hint", text: hint });
             return;
         }
         if (this.ragState === "empty") {
             body.createDiv({
                 cls: "qf-empty",
-                text: "先在输入框里输入一句自然语言问题，再回车（或点 RAG）—— 本地离线检索，不联网。",
+                text: "先在输入框里输入一句自然语言问题，再回车 —— 本地离线检索，不联网。",
+            });
+            return;
+        }
+        if (this.ragState === "built") {
+            const bi = this.ragBuiltInfo || {};
+            body.createDiv({
+                cls: "qf-rag-built",
+                text: "RAG 索引已更新：" + (Number(bi.notes) || 0) + " 篇 / " + (Number(bi.chunks) || 0) + " 块（新算 " +
+                    (Number(bi.embedded) || 0) + " 块，复用 " + (Number(bi.reusedChunks) || 0) + " 块）",
+            });
+            body.createDiv({
+                cls: "qf-rag-hint",
+                text: "上方输入问题回车即可检索。索引不会在检索时自动重建 —— 文章 / 元数据改过之后，点顶栏「重建RAG」手动更新。",
             });
             return;
         }
@@ -4573,7 +5928,7 @@ class RagPanel {
             if (noIdx) {
                 box.createDiv({
                     cls: "qf-rag-error-sub",
-                    text: "首次使用需要把白名单内的文章切块并本地向量化（只跑一次，之后只增量更新）。Obsidian 内只能单线程，全库首建约 20~35 分钟；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（约 10 分钟）再回来重试。",
+                    text: "首次使用需要把白名单内的文章切块并本地向量化（只跑一次；之后文章有改动，点顶栏「重建RAG」手动更新）。Obsidian 内只能单线程，全库首建约 20~35 分钟；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（约 10 分钟）再回来重试。",
                 });
                 const mk = box.createEl("button", { cls: "qf-rag-build-btn mod-cta", text: "建立索引" });
                 mk.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
@@ -4589,9 +5944,22 @@ class RagPanel {
             warn.createSpan({ text: "索引是按旧的 RAG 设置建立的，结果可能不完整。" });
             const rb = warn.createEl("button", { cls: "qf-rag-build-btn", text: "重建索引" });
             rb.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
+        } else if (res.dirty) {
+            const warn = body.createDiv({ cls: "qf-rag-stale qf-rag-dirty" });
+            warn.createSpan({ text: "文章或元数据有改动，索引可能不是最新（本次直接用现有索引检索）。" });
+            const rb = warn.createEl("button", { cls: "qf-rag-build-btn", text: "重建RAG" });
+            rb.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); void this.rebuildRagThenSearch(); });
         }
         const list = res.results || [];
         if (!list.length) {
+            if (aiPlain && this.aiState !== "idle") {
+                this.renderAiAnswerBlock(body);
+                body.createDiv({
+                    cls: "qf-rag-hint",
+                    text: "这次没有查笔记（RAG 关着或未就绪），回答只来自模型自己的知识，没有引用文章。",
+                });
+                return;
+            }
             body.createDiv({
                 cls: "qf-empty",
                 text: "没有检索到相关内容。换个说法，或检查 RAG 设置里是不是把相关字段 / 范围排除掉了。",
@@ -4599,24 +5967,99 @@ class RagPanel {
             return;
         }
         body.createDiv({ cls: "qf-rag-count", text: "命中 " + list.length + " 篇（向量 + 关键词融合排序）" });
+        /* 回答块：AI 可用时画（loading / done）；刚因连不上而打红的 error 态也要把失败原因留在原地 */
+        if (aiUsable || this.aiState !== "idle") this.renderAiAnswerBlock(body);
+        /* AI 模式下给命中的文章编号（和模型回答里的 [n] 用同一份 buildAiContext 口径：没片段的文章不占号） */
+        const numMap = new Map();
+        /* 失败态（error）也保留编号：卡片还是这次检索的那几篇，和失败前的 [n] 保持一致 */
+        if ((aiUsable || this.aiState === "error") && !aiPlain) {
+            const ctxInfo = buildAiContext(list, { maxNotes: aiCfg.contextNotes, maxChars: aiContextCharBudget(aiCfg) });
+            for (const nrec of ctxInfo.notes) numMap.set(nrec.rel, nrec.n);
+        }
         for (const r of list) {
             const card = body.createDiv({ cls: "qf-rag-card" });
             try { card.dataset.rel = r.rel || ""; } catch (e) { }
             const name = r.name || String(r.rel || "").split("/").pop().replace(/\.md$/i, "");
-            card.createDiv({ cls: "qf-rag-title", text: name });
-            card.createDiv({ cls: "qf-rag-path", text: r.rel || "" });
-            for (const c of (r.chunks || [])) {
-                const ch = card.createDiv({ cls: "qf-rag-chunk" });
-                const head = c.heading ? c.heading : (c.kind === "meta" ? "元数据" : "正文");
-                ch.createDiv({ cls: "qf-rag-chunk-head", text: head });
-                ch.createDiv({ cls: "qf-rag-chunk-text", text: String(c.text || "").slice(0, 260) });
-            }
+            const no = numMap.get(r.rel);
+            card.createDiv({ cls: "qf-rag-title", text: (no ? "[" + no + "] " : "") + name });
+            const sm = this.ragCardSummary(r);
+            if (sm) card.createDiv({ cls: "qf-rag-summary", text: sm });
             card.addEventListener("click", (e) => {
                 if (e && e.preventDefault) e.preventDefault();
                 this.openRagResult(r);
             });
             this.ragRows.push({ rel: r.rel, el: card, result: r });
         }
+    }
+
+    /* 4.22.0 耗时行：只给两段 —— RAG 流程耗时（检索开始到出结果，含模型/索引加载与查询向量编码）
+     * 与 AI 主流程耗时（aiMeta.ms：模型作答）；不算总时间。纯 AI 态没有 RAG 那一段。 */
+    renderRagTiming(body) {
+        const parts = [];
+        if (!this.aiPlain && this.ragState === "done") parts.push("RAG " + fmtDuration(this.ragMs));
+        if (this.aiState === "loading") parts.push("AI 作答中…");
+        else if (this.aiState === "done") parts.push("AI " + fmtDuration(this.aiMeta && this.aiMeta.ms));
+        else if (this.aiState === "error") parts.push("AI 失败");
+        if (!parts.length) return;
+        body.createDiv({ cls: "qf-rag-timing", text: parts.join(" · ") });
+    }
+
+    /* AI 回答块（4.18.0）：在命中卡片上方。loading / error / done 三态；idle 不占位。
+     * 4.19.0：aiPlain（RAG 关着 / 没就绪的纯模型回答）单独措辞，不写「参考 N 篇」「对应下面卡片」。 */
+    renderAiAnswerBlock(body) {
+        if (this.aiState === "idle") return;
+        const cfg = normalizeAiSettings(this.settings);
+        const plain = !!this.aiPlain || !!(this.aiMeta && this.aiMeta.plain);
+        const box = body.createDiv({ cls: "qf-ai-answer" });
+        if (this.aiState === "loading") {
+            box.addClass("is-loading");
+            const partial = String(this.aiStreamText || "");
+            box.createDiv({ cls: "qf-ai-answer-state", text: (plain
+                ? ("本地模型（" + cfg.model + "）正在作答（未查笔记）…")
+                : ("本地模型（" + cfg.model + "）正在阅读命中的笔记并作答…")) + (partial ? "（流式输出中）" : "") });
+            /* 4.21.0 流式：已经到的部分先画出来（没开流式 / 还没到字时为空） */
+            if (partial) {
+                const st = box.createDiv({ cls: "qf-ai-answer-body qf-ai-answer-streaming" });
+                this.renderAiMarkdown(st, partial);
+            }
+            box.createDiv({ cls: "qf-ai-answer-hint", text: "首次调用要把模型加载进显存，可能多等几秒；点「清空」可放弃本次等待。" });
+            return;
+        }
+        if (this.aiState === "error") {
+            box.addClass("is-error");
+            box.createDiv({ cls: "qf-ai-answer-state", text: "AI 回答失败：" + (this.aiError || "未知错误") });
+            box.createDiv({ cls: "qf-ai-answer-hint", text: (plain ? "这次是纯 AI 回答（没查笔记），没有检索结果可兜底。" : "下面的 RAG 检索结果照常可用。") + "Ollama 地址、模型名在 设置 → files-diy →「AI 问答（本地 Ollama）」里改，那里也有「测试连接」看本机装了哪些模型。" });
+            return;
+        }
+        if (this.aiState !== "done") return;
+        box.addClass("is-done");
+        const meta = this.aiMeta || {};
+        const head = box.createDiv({ cls: "qf-ai-answer-head" });
+        head.createSpan({ cls: "qf-ai-answer-tag", text: "AI 回答" });
+        const bits = [];
+        if (meta.model) bits.push(meta.model);
+        if (plain) bits.push("未查笔记");
+        else bits.push("参考 " + (Number(meta.notes) || 0) + " 篇");
+        if (meta.truncated) bits.push("片段已截断");
+        if (meta.streamed) bits.push("流式");
+        head.createSpan({ cls: "qf-ai-answer-meta", text: bits.join(" · ") });
+        const copy = head.createEl("button", { cls: "qf-ai-answer-copy", text: "复制" });
+        copy.title = "复制 AI 回答";
+        copy.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.copyAiAnswer(); });
+        const regen = head.createEl("button", { cls: "qf-ai-answer-copy qf-ai-answer-regen", text: "重新生成" });
+        regen.title = "用同一批笔记片段再答一次（不重新检索）";
+        regen.addEventListener("click", (e) => { if (e && e.preventDefault) e.preventDefault(); this.regenerateAiAnswer(); });
+        const content = box.createDiv({ cls: "qf-ai-answer-body" });
+        this.renderAiMarkdown(content, this.aiAnswer);
+        if (meta.thinking) {
+            const det = box.createEl("details", { cls: "qf-ai-answer-think" });
+            det.createEl("summary", { text: "查看思考过程（模型草稿，仅供参考）" });
+            const tb = det.createDiv({ cls: "qf-ai-answer-think-body" });
+            this.renderAiMarkdown(tb, meta.thinking);
+        }
+        box.createDiv({ cls: "qf-ai-answer-hint", text: plain
+            ? "这次没有查笔记（RAG 关着或未就绪），回答没有引用文章；想让它照笔记答，打开顶栏 RAG 开关再问。"
+            : "模型只看了下面这几篇的片段；回答里的 [数字] 对应下面卡片的编号，点卡片可打开原文核对。" });
     }
 }
 
@@ -4626,9 +6069,13 @@ class RagPanel {
 
 /* ---------------- 「让 AI 建议目录」弹窗 ----------------
  * 纯离线：只生成文本、解析回填，**不发任何网络请求、不读 API Key**。
- * 流程：复制 → 贴到网页版 AI（连同文章一起）→ 把 AI 回的「路径: …」粘回来 →
+ * 流程（上下单列四步）：① 粘贴正文（或把 .md 临时拖进来，读完即销毁）→ ② 起个名字（自动取 H1）→
+ *       ③ 复制提示词 + 目录结构 + 正文贴到网页版 AI → ④ 把 AI 回的「路径: …」粘回来 →
  *       点「在这个目录新建笔记」，走的是和右键新建同一条 openNewBar 路径。
  */
+/* 顶部「复制」按钮的固定文案：提示词 + 目录结构 + 粘贴的 md 正文，一起复制 */
+const AI_COPY_BTN_TEXT = "复制提示词 + 目录结构 + 粘贴的 md 正文";
+
 class AiSuggestModal extends obsidian_1.Modal {
     constructor(app, panel) {
         super(app);
@@ -4641,11 +6088,14 @@ class AiSuggestModal extends obsidian_1.Modal {
         this.resultEl = null;
         this.openBtn = null;
         this.footHintEl = null;       // 吸底行的「→ 目标目录」摘要
-        this.bodyEl = null;           // 正文框（第一优先级：直接粘 md）
+        this.bodyEl = null;           // 正文框（第一步：直接粘 md，或把 .md 临时拖进来）
         this.bodyStatEl = null;
         this.clearBodyBtn = null;
-        this.bodyFrom = "";           // 正文来自哪个文件（粘的就没有文件名）
-        this.article = null;          // { name, text } —— 由 bodyEl 的内容派生
+        this.uploadBtn = null;        // 「临时上传」：只取文本，读完销毁
+        this.fileInput = null;        // 中转用的隐藏 input：读完清空 value，不持有 File
+        this.article = null;          // { name, text } —— 由 bodyEl 的内容派生（name 恒为空串）
+        this._autoName = "";          // 上一次由 H1 自动填进名字框的值
+        this._autoEdited = false;     // 用户手动改过名字后就不再自动覆盖
         this._dirsCache = null;       // indexDirs() 的缓存
     }
 
@@ -4657,34 +6107,105 @@ class AiSuggestModal extends obsidian_1.Modal {
         contentEl.createEl("h3", { text: "新建笔记 · 让 AI 建议目录" });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "插件不联网、不调模型。左边是「和 AI 打交道」：复制提示词去问，再把 AI 回的那两行粘回来；" +
-                "右边是「这篇笔记本身」：起个名字，正文写好就直接粘 md（不粘也行，那就建空模板）。" +
-                "两栏填好，点底部「在这个目录新建笔记」即落盘。",
+            text: "插件不联网、不调模型。从上到下四步：① 粘贴正文（可选，也可把 .md 临时拖进来）→ ② 起个名字（粘了正文会自动取 H1）→ " +
+                "③ 复制提示词 + 目录结构 + 正文去问 AI → ④ 把 AI 回的那两行粘回来，点底部「在这个目录新建笔记」即落盘。",
         });
 
-        /* ================= 左右两栏，一共四步 =================
-         * 左栏 = 和 AI 通信（① 复制 → ② 粘回路径），右栏 = 这篇笔记本身（③ 名字 → ④ 正文）。
-         * 以前四件事竖着排成一长条，打开就得往下滚才看得到名字和正文；
-         * 拆两栏后「问 AI」和「写这篇」互不干扰，也少滚一半。
-         * DOM 顺序仍是 1→2→3→4，所以窄窗口塌成单列时顺序天然正确（不会出现 3,4,1,2）。 */
-        const cols = contentEl.createDiv({ cls: "qf-ai-cols" });
-        const colL = cols.createDiv({ cls: "qf-ai-col qf-ai-col-left" });
-        const colR = cols.createDiv({ cls: "qf-ai-col qf-ai-col-right" });
+        /* ================= 上下单列，一共四步 =================
+         * ① 粘贴正文 → ② 起个名字 → ③ 复制提示词 + 目录结构 + 正文 → ④ 粘回 AI 的路径。
+         * 不再左右分栏：一列从上往下顺着做，不用在「问 AI」和「写这篇」两栏之间来回找。 */
+        this._autoName = "";
+        this._autoEdited = false;
 
-        /* ================= ① 复制提示词 + 结构 ================= */
-        const step1 = colL.createDiv({ cls: "qf-ai-step" });
+        /* ================= ① 粘贴正文（可选） ================= */
+        const step1 = contentEl.createDiv({ cls: "qf-ai-step" });
         const head1 = step1.createDiv({ cls: "qf-ai-step-head" });
         head1.createSpan({ cls: "qf-ai-step-no", text: "1" });
-        head1.createSpan({ cls: "qf-ai-step-title", text: "复制提示词 + 结构，去问 AI" });
+        head1.createSpan({ cls: "qf-ai-step-title", text: "粘贴正文（可选）" });
 
-        /* 选项：结构里带不带已有文章名 */
-        const optRow = step1.createDiv({ cls: "qf-ai-opt" });
+        /* 工具行：提示 + 字数 + 「临时上传」+「清空」挤在同一行，不单独占行 */
+        const bodyHead = step1.createDiv({ cls: "qf-ai-body-head" });
+        bodyHead.createSpan({ cls: "qf-ai-body-hint", text: "直接粘 md，或把 .md 拖进来" });
+        this.bodyStatEl = bodyHead.createSpan({ cls: "qf-ai-body-stat", text: "还没粘：只建一篇空模板" });
+        this.uploadBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "临时上传" });
+        this.clearBodyBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "清空" });
+
+        this.bodyEl = step1.createEl("textarea", { cls: "qf-ai-body" });
+        this.bodyEl.spellcheck = false;
+        this.bodyEl.placeholder =
+            "把正文 md 粘进这里（Ctrl+V），或把本地 .md 拖进来临时读取（读完即销毁，不会存进库）。\n" +
+            "不粘也行 —— 那就只建一篇 14 键的空模板。";
+        this.bodyEl.addEventListener("input", () => this.onBodyInput());
+        /* 拖入文件 = 临时上传：只取文本，读完把 File 丢干净 */
+        this.bodyEl.addEventListener("dragover", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.bodyEl && this.bodyEl.addClass) this.bodyEl.addClass("is-dragover");
+        });
+        this.bodyEl.addEventListener("dragleave", () => {
+            if (this.bodyEl && this.bodyEl.removeClass) this.bodyEl.removeClass("is-dragover");
+        });
+        this.bodyEl.addEventListener("drop", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.bodyEl && this.bodyEl.removeClass) this.bodyEl.removeClass("is-dragover");
+            const f = this.pickTempFile(e && e.dataTransfer);
+            if (f) this.readTempFile(f);
+        });
+
+        /* 中转 input 藏起来，只留一个小按钮；读完立刻 value = ""（销毁 File 引用） */
+        this.fileInput = step1.createEl("input", { cls: "qf-ai-file-input" });
+        this.fileInput.type = "file";
+        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
+        this.uploadBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (this.fileInput && this.fileInput.click) this.fileInput.click();
+        });
+        this.clearBodyBtn.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.destroyUpload();
+            this.setArticle(null);
+        });
+        this.fileInput.addEventListener("change", () => this.readArticleFile());
+
+        this.setArticle(null);
+
+        /* ================= ② 起个名字 ================= */
+        const step2 = contentEl.createDiv({ cls: "qf-ai-step" });
+        const head2 = step2.createDiv({ cls: "qf-ai-step-head" });
+        head2.createSpan({ cls: "qf-ai-step-no", text: "2" });
+        head2.createSpan({ cls: "qf-ai-step-title", text: "起个名字" });
+        const nameRow = step2.createDiv({ cls: "qf-ai-name" });
+        nameRow.createSpan({ cls: "qf-ai-name-lab", text: "笔记名" });
+        this.nameEl = nameRow.createEl("input", { cls: "qf-ai-name-input", type: "text" });
+        this.nameEl.placeholder = "粘了正文会自动取 H1；写完按回车即建";
+        this.nameEl.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") { e.preventDefault(); this.pick(); }
+        });
+        this.nameEl.addEventListener("input", () => {
+            const v = String(this.nameEl.value || "").trim();
+            this._autoEdited = !!v && v !== this._autoName;
+        });
+
+        /* ================= ③ 复制提示词 + 目录结构 + 粘贴的 md 正文 ================= */
+        const step3 = contentEl.createDiv({ cls: "qf-ai-step" });
+        const head3 = step3.createDiv({ cls: "qf-ai-step-head" });
+        head3.createSpan({ cls: "qf-ai-step-no", text: "3" });
+        head3.createSpan({ cls: "qf-ai-step-title", text: "复制提示词 + 目录结构 + 粘贴的 md 正文，去问 AI" });
+
+        /* 一行：左边复制按钮，右边紧挨着「带上已有文章名」（不再单独占一行）；没有「只复制目录结构」 */
+        const bar = step3.createDiv({ cls: "qf-ai-btns qf-ai-btns-copy" });
+        const copy = bar.createEl("button", { cls: "mod-cta", text: AI_COPY_BTN_TEXT });
+        this.copyBtn = copy;
+        copy.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.copy(this.payload());
+        });
+        const optRow = bar.createDiv({ cls: "qf-ai-opt qf-ai-opt-inline" });
         const lab = optRow.createEl("label");
         const cb = lab.createEl("input");
         cb.type = "checkbox";
         cb.checked = this.withNotes;
         this.notesCb = cb;
-        lab.createSpan({ text: " 带上已有文章名（判断更准、更费 token；默认关）" });
+        lab.createSpan({ text: "带上已有文章名（判断更准、更费 token；默认关）" });
         cb.addEventListener("change", () => {
             this.withNotes = !!cb.checked;
             try {
@@ -4695,36 +6216,23 @@ class AiSuggestModal extends obsidian_1.Modal {
             this.previewAnswer();
         });
 
-        /* 复制条：两个按钮是这一步唯一的动作，单独一行、紧跟选项下面 */
-        const bar = step1.createDiv({ cls: "qf-ai-btns qf-ai-btns-copy" });
-        const copy = bar.createEl("button", { cls: "mod-cta", text: "复制提示词 + 结构" });
-        this.copyBtn = copy;
-        copy.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            this.copy(this.payload());
-        });
-        const copyTree = bar.createEl("button", { text: "只复制目录结构" });
-        this.copyTreeBtn = copyTree;
-        copyTree.addEventListener("click", () =>
-            this.copy(this.prompt ? this.prompt.tree : "", "目录结构已复制"));
-
-        this.statEl = step1.createDiv({ cls: "qf-ai-stat" });
-        this.textEl = step1.createEl("textarea", { cls: "qf-ai-text" });
+        this.statEl = step3.createDiv({ cls: "qf-ai-stat" });
+        this.textEl = step3.createEl("textarea", { cls: "qf-ai-text" });
         this.textEl.readOnly = true;
         this.textEl.spellcheck = false;
         /* 不抢焦点：这是只读预览，focus 它会把光标丢进 2 万字的中间，
          * 接着敲键毫无反应，这就是「点了不跟手」的来源之一。 */
 
-        /* ================= ② 粘回 AI 的路径 ================= */
-        const step2 = colL.createDiv({ cls: "qf-ai-step" });
-        const head2 = step2.createDiv({ cls: "qf-ai-step-head" });
-        head2.createSpan({ cls: "qf-ai-step-no", text: "2" });
-        head2.createSpan({ cls: "qf-ai-step-title", text: "把 AI 的「路径:」粘回来" });
+        /* ================= ④ 把 AI 的「路径:」粘回来 ================= */
+        const step4 = contentEl.createDiv({ cls: "qf-ai-step" });
+        const head4 = step4.createDiv({ cls: "qf-ai-step-head" });
+        head4.createSpan({ cls: "qf-ai-step-no", text: "4" });
+        head4.createSpan({ cls: "qf-ai-step-title", text: "把 AI 的「路径:」粘回来" });
 
         /* 回填：把 AI 的回答整段粘进来就行，解析器只认「路径:」那一行 */
-        this.answerEl = step2.createEl("textarea", { cls: "qf-ai-answer" });
+        this.answerEl = step4.createEl("textarea", { cls: "qf-ai-answer" });
         this.answerEl.addEventListener("input", () => this.previewAnswer());
-        const answerRow = step2.createDiv({ cls: "qf-ai-answer-foot" });
+        const answerRow = step4.createDiv({ cls: "qf-ai-answer-foot" });
         this.resultEl = answerRow.createDiv({ cls: "qf-ai-result" });
         this.copyDirBtn = answerRow.createEl("button", { text: "复制目录路径" });
         this.copyDirBtn.addEventListener("click", () => {
@@ -4733,62 +6241,8 @@ class AiSuggestModal extends obsidian_1.Modal {
             else new obsidian_1.Notice("先粘回 AI 给出的路径");
         });
 
-        /* ================= ③ 起名字（右栏） =================
-         * 名字贴在上面：正文粘进来时，H1 会自动填到这里，顺手就能改。 */
-        const step3 = colR.createDiv({ cls: "qf-ai-step" });
-        const head3 = step3.createDiv({ cls: "qf-ai-step-head" });
-        head3.createSpan({ cls: "qf-ai-step-no", text: "3" });
-        head3.createSpan({ cls: "qf-ai-step-title", text: "起个名字" });
-
-        const nameRow = step3.createDiv({ cls: "qf-ai-name" });
-        nameRow.createSpan({ cls: "qf-ai-name-lab", text: "笔记名" });
-        this.nameEl = nameRow.createEl("input", { cls: "qf-ai-name-input", type: "text" });
-        this.nameEl.placeholder = "粘了正文会自动取 H1；写完按回车即建";
-        this.nameEl.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") { e.preventDefault(); this.pick(); }
-        });
-
-        /* ================= ④ 正文（右栏） =================
-         * 正文只有这一个入口：直接粘，或点「从文件选」让文件内容填进这个框。
-         * 选文件后内容会覆盖框里已有的东西（会 Notice 说一声），下游不再区分来源。 */
-        const step4 = colR.createDiv({ cls: "qf-ai-step" });
-        const head4 = step4.createDiv({ cls: "qf-ai-step-head" });
-        head4.createSpan({ cls: "qf-ai-step-no", text: "4" });
-        head4.createSpan({ cls: "qf-ai-step-title", text: "正文（可选）" });
-
-        const bodyHead = step4.createDiv({ cls: "qf-ai-body-head" });
-        bodyHead.createSpan({ cls: "qf-ai-body-hint", text: "直接粘 md" });
-        this.bodyStatEl = bodyHead.createSpan({ cls: "qf-ai-body-stat", text: "还没粘：只建一篇空模板" });
-        const pickFile = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "从文件选" });
-        this.clearBodyBtn = bodyHead.createEl("button", { cls: "qf-ai-body-pick", text: "清空" });
-
-        this.bodyEl = step4.createEl("textarea", { cls: "qf-ai-body" });
-        this.bodyEl.spellcheck = false;
-        this.bodyEl.placeholder =
-            "把正文 md 粘进这里（Ctrl+V）。粘了就会一起复制给 AI，建笔记时也直接当正文；\n" +
-            "不粘也行 —— 那就只建一篇 14 键的空模板。";
-        this.bodyEl.addEventListener("input", () => this.onBodyInput());
-
-        /* 原生 file input 藏起来，只留一个小按钮 */
-        this.fileInput = step4.createEl("input", { cls: "qf-ai-file-input" });
-        this.fileInput.type = "file";
-        this.fileInput.accept = ".md,.markdown,.txt,text/markdown,text/plain";
-        pickFile.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput && this.fileInput.click) this.fileInput.click();
-        });
-        this.clearBodyBtn.addEventListener("click", (e) => {
-            if (e && e.preventDefault) e.preventDefault();
-            if (this.fileInput) this.fileInput.value = "";
-            this.setArticle(null);
-        });
-        this.fileInput.addEventListener("change", () => this.readArticleFile());
-
-        this.setArticle(null);
-
         /* ================= 吸底：目标目录 + 落盘按钮 =================
-         * 两栏都不短，按钮必须一直贴在视口底部；左边顺手把「要建到哪」再写一遍，
-         * 免得眼睛在右栏写名字时，还得回头找左栏那行结果。 */
+         * 四步竖排，按钮必须一直贴在视口底部；左边顺手把「要建到哪」再写一遍。 */
         const foot = contentEl.createDiv({ cls: "qf-ai-foot" });
         const footRow = foot.createDiv({ cls: "qf-ai-foot-row" });
         this.footHintEl = footRow.createDiv({ cls: "qf-ai-result qf-ai-foot-hint" });
@@ -4812,103 +6266,145 @@ class AiSuggestModal extends obsidian_1.Modal {
         const payload = this.payload();
         if (this.textEl) this.textEl.value = payload;
         if (this.statEl) {
+            const nm = sanitizeNoteName(this.nameEl && this.nameEl.value);
             this.statEl.setText(
                 "目录 " + this.prompt.folders + " 个 · " +
                 (this.withNotes ? "含 " + this.prompt.notes + " 篇文章名 · " : "不带文章名 · ") +
                 "全文 " + payload.length.toLocaleString("zh-CN") + " 字" +
-                (this.article ? " · 含正文" + (this.article.name ? "（" + this.article.name + "）" : "") : "")
+                (this.article ? " · 含正文" + (nm ? "（" + nm + "）" : "") : "")
             );
         }
-        if (this.copyBtn) {
-            this.copyBtn.setText(this.article ? "复制提示词 + 结构 + 正文" : "复制提示词 + 结构");
-        }
+        if (this.copyBtn) this.copyBtn.setText(AI_COPY_BTN_TEXT);
         if (this.answerEl) {
             const tmpl = this.prompt.root ? this.prompt.root + "/分类/子目录" : "分类/子目录";
             this.answerEl.placeholder = "路径: " + tmpl + "\n理由: …";
         }
     }
 
-    /* 复制出去的整段：提示词 + 结构（+ 正文，粘的或从文件选的都一样） */
+    /* 复制出去的整段：提示词 + 结构（+ 正文，粘的或临时上传的都一样） */
     payload() {
         const base = this.prompt ? this.prompt.text : "";
         if (!this.article) return base;
-        /* 粘进来的正文没有文件名，就别硬写一行「文件名：」空着；
-         * 用户已经填了笔记名的话，顺手用它当标题告诉 AI 这是什么。 */
-        const name = String(this.article.name || "").trim() ||
-            sanitizeNoteName(this.nameEl && this.nameEl.value);
+        /* 正文没有独立身份（粘贴/临时上传都不留文件名），昵称就用第二步的名字告诉 AI 这是什么 */
+        const name = sanitizeNoteName(this.nameEl && this.nameEl.value);
         return base + (name ? "\n\n【我的文章】文件名：" + name : "\n\n【我的文章】") + "\n\n" +
             String(this.article.text || "").replace(/\r\n?/g, "\n").trim();
     }
 
-    /* 正文只有一个来源：bodyEl 那个框。选文件 = 把文件内容填进框里，
-     * 于是「粘的」和「选的」在后面复制、落盘两条路上没有区别。 */
+    /* 正文只有一个来源：bodyEl 那个框。临时上传的文件读完只取文本填进这个框，
+     * File 对象立刻销毁（不记文件名、不入库）；不传 a = 清空。 */
     setArticle(a) {
-        this.article = a || null;
-        this.bodyFrom = a && a.name ? String(a.name) : "";
-        if (this.bodyEl) this.bodyEl.value = a ? String(a.text || "") : "";
-        /* 笔记名默认就取文件名：省一次输入，也让「AI 建议的目录 + 这篇正文」一步到位 */
-        if (a && a.name && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
-            this.nameEl.value = String(a.name).replace(/\.(md|markdown|txt)$/i, "");
-        }
+        const text = a ? String(a.text || "") : "";
+        this.article = text.trim() ? { name: "", text } : null;
+        if (this.bodyEl) this.bodyEl.value = text;
+        /* 笔记名默认取正文里的 # 标题；没有 H1 时退回文件名（仅临时上传时传进来） */
+        const fallback = a && a.name ? String(a.name).replace(/\.(md|markdown|txt)$/i, "") : "";
+        this.autoFillName(text, fallback);
         this.syncBody();
         this.renderPrompt();
         this.previewAnswer();
     }
 
-    /* 在框里敲/粘：文件名保持（若来自文件），字数与提示即时刷新 */
+    /* 正文粘进来 / 读进来后，立刻用第一个 `# 标题` 当笔记名；用户手动改过就不再覆盖 */
+    autoFillName(text, fallback) {
+        if (!this.nameEl) return;
+        const cur = String(this.nameEl.value || "").trim();
+        if (cur && cur !== this._autoName) return; // 用户自己写过名字，不动
+        if (this._autoEdited && cur) return;
+        const src = String(text || "");
+        const m = /^#[ \t]+(.+)$/m.exec(src.slice(0, 800));
+        const picked = sanitizeNoteName(m ? m[1] : (fallback || "")) || "";
+        if (picked) {
+            this.nameEl.value = picked;
+            this._autoName = picked;
+        } else if (cur && cur === this._autoName) {
+            /* 原来自动填的名字是上一篇的，新内容里既没 H1 也没文件名 -> 清掉，免得张冠李戴 */
+            this.nameEl.value = "";
+            this._autoName = "";
+        }
+    }
+
+    /* 在框里敲/粘：即时刷新字数、复制文本、按钮与名字 */
     onBodyInput() {
         const text = this.bodyEl ? String(this.bodyEl.value || "") : "";
-        if (!text.trim()) this.bodyFrom = "";
-        this.article = text.trim() ? { name: this.bodyFrom, text } : null;
-        /* 粘过来的文章正文第一行通常就是 `# 标题` —— 顺手拿来当笔记名，
-         * 省掉最后一步还要自己想个名字（用户自己已经填了就不动）。 */
-        if (this.bodyFrom === "" && this.nameEl && !sanitizeNoteName(this.nameEl.value)) {
-            const h1 = /^#[ \t]+(.+)$/m.exec(text.slice(0, 800));
-            if (h1) this.nameEl.value = sanitizeNoteName(h1[1]) || "";
-        }
+        this.article = text.trim() ? { name: "", text } : null;
+        this.autoFillName(text, "");
         this.syncBody();
         this.renderPrompt();
         this.previewAnswer();
     }
 
-    /* 正文框上方那行小字：「还没粘」/「1,234 字」；空的时候「清空」也别占位 */
+    /* 正文框上方那行小字：「还没粘」/「1,234 字」；空的时候「清空」也不占位 */
     syncBody() {
         const text = this.bodyEl ? String(this.bodyEl.value || "") : "";
         const n = text.trim().length;
         if (this.bodyStatEl) {
             this.bodyStatEl.setText(!n
                 ? "还没粘：只建一篇空模板"
-                : (this.bodyFrom ? this.bodyFrom + " · " : "") + n.toLocaleString("zh-CN") + " 字");
+                : n.toLocaleString("zh-CN") + " 字");
         }
         if (this.clearBodyBtn) this.clearBodyBtn.style.display = n ? "" : "none";
     }
 
+    /* 从拖放事件里挑出第一个可读文件 */
+    pickTempFile(dt) {
+        const files = dt && dt.files;
+        if (!files || !files.length) return null;
+        return files[0];
+    }
+
+    /* 按钮「临时上传」选中的文件走这里 */
     readArticleFile() {
         const f = this.fileInput && this.fileInput.files && this.fileInput.files[0];
         if (!f) return;
-        if (!/\.(md|markdown|txt)$/i.test(String(f.name || ""))) {
+        this.readTempFile(f);
+    }
+
+    /* 临时上传：只取文本、读完就销毁 —— 不把文件复制进库，也不保留 File / 文件名。 */
+    readTempFile(f) {
+        if (!f) return;
+        const fname = String(f.name || "文章.md");
+        if (!/\.(md|markdown|txt)$/i.test(fname)) {
             new obsidian_1.Notice("只收 .md / .markdown / .txt，一次一个文件");
+            this.destroyUpload();
             return;
         }
         const done = (text) => {
-            /* 框里已经有粘好的内容时，选文件会把它覆盖掉 —— 说一声，别静默替换 */
+            /* 框里已经有内容时，临时上传会替换掉它 —— 说一声，别静默覆盖 */
             if (this.bodyEl && String(this.bodyEl.value || "").trim()) {
-                new obsidian_1.Notice("已用「" + String(f.name || "文件") + "」替换正文框里原有的内容");
+                new obsidian_1.Notice("已用临时上传的「" + fname + "」替换正文框里原有的内容");
             }
-            this.setArticle({ name: String(f.name || "文章.md"), text: String(text || "") });
+            const n = String(text || "").length;
+            this.setArticle({ name: fname, text: String(text || "") });
+            this.destroyUpload();
+            new obsidian_1.Notice("已临时读取「" + fname + "」：" + n.toLocaleString("zh-CN") + " 字；文件已销毁，不会存进库");
         };
-        const fail = () => new obsidian_1.Notice("读不了这个文件，换个编码试试");
+        const fail = () => {
+            this.destroyUpload();
+            new obsidian_1.Notice("读不了这个文件，换个编码试试");
+        };
         try {
             if (typeof FileReader === "function") {
                 const fr = new FileReader();
-                fr.onload = () => done(fr.result);
+                fr.onload = () => {
+                    const r = fr.result;
+                    fr.onload = null;
+                    fr.onerror = null;
+                    done(r);
+                };
                 fr.onerror = fail;
                 fr.readAsText(f, "utf-8");
                 return;
             }
         } catch (e) { }
-        if (typeof f.text === "function") f.text().then(done, fail);
+        if (typeof f.text === "function") f.text().then((t) => done(t), fail);
         else fail();
+    }
+
+    /* 销毁上传中转：清空 input.value 让浏览器释放 File，不持有任何文件对象 */
+    destroyUpload() {
+        try { if (this.fileInput) this.fileInput.value = ""; } catch (e) { }
+        this._tempFile = null;
     }
 
     /* 解析当前粘进来的回答；没有路径就返回 null（按钮保持禁用） */
@@ -4962,7 +6458,7 @@ class AiSuggestModal extends obsidian_1.Modal {
             }
             /* 吸底那行的提示要跟着变：按钮为什么点不了，得写在按钮旁边 */
             if (this.footHintEl) {
-                this.footHintEl.setText("先做左边两步：复制提示词去问 AI，再把「路径:」粘回来");
+                this.footHintEl.setText("先做第 3 步：复制提示词去问 AI，再把「路径:」粘回来");
                 this.footHintEl.removeClass("is-ok");
                 this.footHintEl.removeClass("is-new");
             }
@@ -4975,12 +6471,11 @@ class AiSuggestModal extends obsidian_1.Modal {
             notes.push("按库里写法纠正：" + s.fixes.map((f) => f.from + " → " + f.to).join("，"));
         }
         if (s.isFile) notes.push("AI 给的是文件路径，已取它所在目录");
-        if (this.article) notes.push("正文用 " + (this.article.name || "粘贴的内容"));
+        if (this.article) notes.push("正文用 " + (sanitizeNoteName(this.nameEl && this.nameEl.value) || "粘贴的内容"));
         this.resultEl.setText("→ 目标目录：" + (s.rel || s.path) + "（" + notes.join("；") + "）");
         this.resultEl.removeClass("is-ok");
         this.resultEl.removeClass("is-new");
         this.resultEl.addClass(s.exists ? "is-ok" : "is-new");
-        /* 右栏写名字的时候眼睛不在左栏，所以落点再说一遍（短的，只到目录） */
         if (this.footHintEl) {
             this.footHintEl.setText("→ " + (s.rel || s.path) + (s.exists ? "" : "（新目录）"));
             this.footHintEl.removeClass("is-ok");
@@ -4996,7 +6491,7 @@ class AiSuggestModal extends obsidian_1.Modal {
         const name = sanitizeNoteName(this.nameEl && this.nameEl.value);
         if (!name) {
             new obsidian_1.Notice("先写个笔记名");
-            if (this.resultEl) this.resultEl.setText("↑ 还差一个笔记名：右栏「3 起个名字」那里写了再按回车。");
+            if (this.resultEl) this.resultEl.setText("↑ 还差一个笔记名：第 2 步「起个名字」那里写了再按回车。");
             if (this.nameEl && this.nameEl.focus) this.nameEl.focus();
             return;
         }
@@ -5029,7 +6524,10 @@ class AiSuggestModal extends obsidian_1.Modal {
         done(false);
     }
 
-    onClose() { this.contentEl.empty(); }
+    onClose() {
+        this.destroyUpload();
+        this.contentEl.empty();
+    }
 }
 
 /* 打包导出时选产物目录的弹窗：每次打开都把上次/默认目录填好，可直接改路径 */
@@ -5095,14 +6593,14 @@ class ExportPathModal extends obsidian_1.Modal {
 /* ---------------- RAG 设置弹窗（4.8.0） ----------------
  * 自定义索引哪些元数据字段 / 取值范围：
  *   status / visibility / AI_freshness：不扫描 / 都看 / 只看某一个值
- *   updated / AI_last_verified：不看 / 看（不限时间）/ 只看最近 N 天
+ *   created / AI_last_verified：不看 / 看（不限时间）/ 只看最近 N 天
  *   AI_technical_depth：不看 / 都看 / 自定义 min~max
  *   其余字段（token_count / AI_title / AI_tags / AI_freshness_note / 摘要 / 点评 / 问答）：不看 / 看
  * 保存写 settings.ragSettings（normalize 后的完整对象）；「保存并更新索引」顺手按新设置增量更新索引。 */
 const RAG_FIELD_LABELS = {
     status: "status · 完成状态",
     visibility: "visibility · 可见性",
-    updated: "updated · 更新时间",
+    created: "created · 创建时间",
     token_count: "token_count · 篇幅（token 数）",
     AI_last_verified: "AI_last_verified · 复检时间",
     AI_title: "AI_title · AI 标题",
@@ -5130,7 +6628,7 @@ class RagSettingsModal extends obsidian_1.Modal {
 
     modeLabel(key, mode) {
         if (mode === "skip") return "不扫描";
-        if (mode === "all") return (key === "updated" || key === "AI_last_verified" || key === "AI_technical_depth") ? "都看（不限范围）" : "都看";
+        if (mode === "all") return (key === "created" || key === "AI_last_verified" || key === "AI_technical_depth") ? "都看（不限范围）" : "都看";
         if (mode === "range") return key === "AI_technical_depth" ? "自定义范围" : "只看最近 N 天";
         return "只看「" + mode + "」";
     }
@@ -5166,7 +6664,7 @@ class RagSettingsModal extends obsidian_1.Modal {
                 this.state.fields[key].mode = String(sel.value || "all");
                 this.syncExtra(rec);
             });
-            if (key === "updated" || key === "AI_last_verified") {
+            if (key === "created" || key === "AI_last_verified") {
                 const box = ctl.createDiv({ cls: "qf-rag-set-extra" });
                 box.createSpan({ text: "最近 " });
                 const di = box.createEl("input", { type: "number", cls: "qf-export-input qf-rag-num", attr: { min: "1", max: "3650", step: "1" } });
@@ -5396,6 +6894,102 @@ class DeleteConfirmModal extends obsidian_1.Modal {
     }
 }
 
+/* ---------------- 修改文章及其文件夹名字（4.11.0） ----------------
+ * 只弹一个输入框：预填旧名字，回车 / 点「改名」提交。
+ * 失败原因（重名 / 找不到文件）写在输入框下面，不关窗，方便直接改。 */
+class RenameNoteModal extends obsidian_1.Modal {
+    constructor(app, opts) {
+        super(app);
+        this.opts = opts || {};
+        this.inputEl = null;
+        this.okBtn = null;
+        this.errEl = null;
+        this._busy = false;
+    }
+
+    onOpen() {
+        const { contentEl, modalEl } = this;
+        const o = this.opts;
+        if (modalEl && modalEl.addClass) modalEl.addClass("qf-rename-modal");
+        contentEl.empty();
+        contentEl.addClass("qf-rename");
+        contentEl.createEl("h3", { text: "修改文章及其文件夹名字" });
+        const pathLine = contentEl.createEl("p", { cls: "qf-rename-path" });
+        pathLine.createEl("code", { text: o.notePath || "" });
+        contentEl.createEl("p", {
+            cls: "qf-rename-hint",
+            text: o.sameFolder
+                ? "md 文件名和它自己的文章文件夹一起改成新名字（files/ 里的附件 + metadata.json 跟着文件夹走，正文里的链接 Obsidian 会自动改）。"
+                : "这个目录不是这篇独有的文章文件夹（里面还有别的笔记或子目录），只改 md 文件名，不动目录。",
+        });
+        const input = (this.inputEl = contentEl.createEl("input", {
+            type: "text",
+            cls: "qf-rename-input",
+            attr: { spellcheck: "false", autocomplete: "off", placeholder: "新名字" },
+        }));
+        input.value = o.name || "";
+        input.addEventListener("keydown", (e) => {
+            if (!e) return;
+            if (e.key === "Enter") {
+                if (e.preventDefault) e.preventDefault();
+                void this.submit();
+            } else if (e.key === "Escape") {
+                if (e.preventDefault) e.preventDefault();
+                this.close();
+            }
+        });
+        input.addEventListener("input", () => { if (this.errEl) this.errEl.setText(""); });
+        this.errEl = contentEl.createDiv({ cls: "qf-rename-err" });
+        const bar = contentEl.createDiv({ cls: "qf-rename-btns" });
+        const cancel = bar.createEl("button", { text: "取消" });
+        cancel.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            this.close();
+        });
+        const ok = (this.okBtn = bar.createEl("button", { cls: "mod-cta", text: "改名" }));
+        ok.title = "Enter 确认";
+        ok.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            void this.submit();
+        });
+        if (input.focus) input.focus();
+        if (typeof input.select === "function") input.select();
+    }
+
+    async submit() {
+        if (this._busy) return;
+        const o = this.opts || {};
+        const raw = this.inputEl ? this.inputEl.value : "";
+        const name = sanitizeNoteName(raw);
+        if (!name) {
+            if (this.errEl) this.errEl.setText("先写个新名字");
+            return;
+        }
+        /* 名字和 md 一样，但独有文章文件夹的目录名漂移了（目录名 ≠ 笔记名）→ 允许只把文件夹对齐成这个名字 */
+        const folderOnly = name === (o.name || "") && !!o.sameFolder && !!o.dirName && o.dirName !== name;
+        if (name === (o.name || "") && !folderOnly) {
+            if (this.errEl) this.errEl.setText("名字没变");
+            return;
+        }
+        this._busy = true;
+        if (this.okBtn) { this.okBtn.disabled = true; this.okBtn.setText("改名中…"); }
+        try {
+            await o.onSubmit(name);
+            this.close();
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            if (this.errEl) this.errEl.setText("改名失败：" + msg);
+            if (this.okBtn) { this.okBtn.disabled = false; this.okBtn.setText("改名"); }
+        } finally {
+            this._busy = false;
+        }
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
+}
+
 /* ---------------- 格式校验报告 ----------------
  * 只报告，不改数据：列出「哪篇、哪个键、为什么不合规」。
  * 超长单独一段（写得太长 ≠ 格式坏），并且排在最后，免得把真问题淹了。 */
@@ -5404,44 +6998,57 @@ class FormatReportModal extends obsidian_1.Modal {
     constructor(app, report) {
         super(app);
         this.report = report || { rows: [], totals: { missing: 0, empty: 0, fail: 0, warn: 0 }, bad: 0, scanned: 0 };
+        if (!this.report.orphan) {
+            this.report.orphan = { status: "pending", rows: [], unowned: [], count: 0, notes: 0 };
+        }
         this.closeBtn = null;
+        this._closed = false;
+    }
+
+    openNoteLink(head, item) {
+        const link = head.createEl("a", { text: item.rel });
+        link.addEventListener("click", (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            try {
+                if (!openNoteFile(this.app, item, false)) this.app.workspace.openLinkText(item.path, "", false);
+            } catch (err) { }
+        });
     }
 
     onOpen() {
+        this._closed = false;
         const { contentEl, modalEl } = this;
         const r = this.report;
+        const o = r.orphan || { status: "pending", rows: [], unowned: [], count: 0, notes: 0 };
         if (modalEl && modalEl.addClass) modalEl.addClass("qf-report-modal");
         contentEl.empty();
         contentEl.addClass("qf-report");
-        contentEl.createEl("h3", { text: "元数据格式校验" });
+        contentEl.createEl("h3", { text: "格式校验" });
 
         const t = r.totals;
+        const orphanTxt = o.status === "pending"
+            ? "孤儿附件 扫描中…"
+            : ("孤儿附件 " + (o.count || 0) + " 个" + (o.notes ? "（" + o.notes + " 篇）" : ""));
         contentEl.createEl("p", {
             cls: "qf-report-sum",
-            text: "巡检 " + r.scanned + " 篇 · 有问题 " + r.bad + " 篇" +
+            text: "巡检 " + r.scanned + " 篇 · 元数据有问题 " + r.bad + " 篇" +
                 "（缺键 " + t.missing + " / 空值 " + t.empty + " / 格式错 " + t.fail +
-                " / 超长 " + t.warn + " / 未知键 " + (t.unknown || 0) + "）",
+                " / 超长 " + t.warn + " / 未知键 " + (t.unknown || 0) + "）· " + orphanTxt,
         });
         contentEl.createEl("p", {
             cls: "setting-item-description",
-            text: "14 键 = status、visibility、updated、token_count + 10 个 AI_ 字段。纯本地正则，不调用 AI、不改文件。超长只提示，不算「格式错」；未知键是「多出来的、插件不认识的键」，同样不算格式错。",
+            text: "14 键 = status、visibility、created、token_count + 10 个 AI_ 字段。纯本地正则，不调用 AI、不改文件。超长只提示，不算「格式错」；未知键是「多出来的、插件不认识的键」，同样不算格式错。孤儿附件 = files/ 里没被任何白名单 md 引用的文件（按链接文件名比对），只报告、不删除。",
         });
 
         if (!r.rows.length) {
-            contentEl.createEl("div", { cls: "qf-report-empty", text: "全部合规，没有要处理的。" });
+            contentEl.createEl("div", { cls: "qf-report-empty", text: "14 键全部合规，没有要处理的。" });
         }
 
         const list = contentEl.createDiv({ cls: "qf-report-list" });
         for (const row of r.rows) {
             const box = list.createDiv({ cls: "qf-report-item" });
             const head = box.createDiv({ cls: "qf-report-path" });
-            const link = head.createEl("a", { text: row.item.rel });
-            link.addEventListener("click", (e) => {
-                if (e && e.preventDefault) e.preventDefault();
-                try {
-                    if (!openNoteFile(this.app, row.item, false)) this.app.workspace.openLinkText(row.item.path, "", false);
-                } catch (err) { }
-            });
+            this.openNoteLink(head, row.item);
             const issue = row.issues;
             const line = (tag, cls, items, render) => {
                 if (!items || !items.length) return;
@@ -5455,6 +7062,38 @@ class FormatReportModal extends obsidian_1.Modal {
             line("超长", "is-warn", issue.warn, (x) => x.key + "（" + x.why + "）");
             line("未知键", "is-unknown", issue.unknown,
                 (x) => (x.near ? x.key + "（是不是 " + x.near + "？）" : x.key + "（插件不认这个键）"));
+        }
+
+        /* 孤儿附件：异步扫完才填进来，扫描前这一段是「扫描中…」 */
+        contentEl.createEl("h4", { cls: "qf-report-h4", text: "孤儿附件" });
+        if (o.status === "pending") {
+            contentEl.createEl("div", { cls: "qf-report-empty", text: "正在扫描孤儿附件…" });
+        } else if (!o.count) {
+            contentEl.createEl("div", { cls: "qf-report-empty", text: "没有孤儿附件：白名单所有 files/ 里的附件都被至少一篇文章引用了。" });
+        } else {
+            contentEl.createEl("div", {
+                cls: "qf-report-orphan-desc",
+                text: "共 " + o.count + " 个未被引用的附件（在 " + (o.notes || 0) + " 篇文章的 files/ 里）。只报告、不删除；点路径打开文章，或在面板筛「孤儿附件」后右键该行「打开文件夹目录」去处理。",
+            });
+            const olist = contentEl.createDiv({ cls: "qf-report-list qf-report-orphan-list" });
+            for (const row of o.rows || []) {
+                const box = olist.createDiv({ cls: "qf-report-item" });
+                const head = box.createDiv({ cls: "qf-report-path" });
+                this.openNoteLink(head, row.item);
+                const wrap = box.createDiv({ cls: "qf-report-line is-orphan" });
+                wrap.createSpan({ cls: "qf-report-tag", text: "孤儿附件" });
+                wrap.createSpan({
+                    cls: "qf-report-body",
+                    text: row.files.map((f) => (f.relInFiles || f.name) + (f.size ? "（" + fmtFileSize(f.size) + "）" : "")).join("；"),
+                });
+            }
+            for (const a of o.unowned || []) {
+                const box = olist.createDiv({ cls: "qf-report-item" });
+                box.createDiv({ cls: "qf-report-path", text: a.path });
+                const wrap = box.createDiv({ cls: "qf-report-line is-orphan" });
+                wrap.createSpan({ cls: "qf-report-tag", text: "孤儿附件" });
+                wrap.createSpan({ cls: "qf-report-body", text: "目录里没有对应的笔记（" + fmtFileSize(a.size || 0) + "）" });
+            }
         }
 
         const bar = contentEl.createDiv({ cls: "qf-report-btns" });
@@ -5473,6 +7112,13 @@ class FormatReportModal extends obsidian_1.Modal {
         });
     }
 
+    /* 后台扫描完成后回填孤儿附件结果，并原地重绘（内容不多，直接重走 onOpen 最省事） */
+    setOrphans(o) {
+        if (this._closed || !o) return;
+        this.report.orphan = o;
+        try { this.onOpen(); } catch (e) { }
+    }
+
     reportText() {
         const lines = [];
         for (const row of this.report.rows) {
@@ -5487,10 +7133,18 @@ class FormatReportModal extends obsidian_1.Modal {
             }
             lines.push(row.item.rel + "\t" + parts.join(" | "));
         }
+        const o = this.report.orphan;
+        if (o && o.status === "done") {
+            for (const row of o.rows || []) {
+                lines.push(row.item.rel + "\t孤儿附件: " + row.files.map((f) => f.relInFiles || f.name).join(","));
+            }
+            for (const a of o.unowned || []) lines.push(a.path + "\t孤儿附件");
+        }
         return lines.join("\n");
     }
 
     onClose() {
+        this._closed = true;
         this.contentEl.empty();
     }
 }
@@ -5605,6 +7259,254 @@ class FilesDiyModal extends obsidian_1.Modal {
 
 /* ---------------- 设置 ---------------- */
 
+/* ---------------- GitHub 备份（4.23.0） ----------------
+ * 把白名单目录整个快照推到 GitHub 私有仓库（默认 git@github.com:xyblue135/obsidian_data.git）。
+ * 不走 GitHub API、不存 token：插件只调本机 git（child_process.execFile），认证交给本机已配好的 SSH key。
+ * 每次都是 `push --force origin HEAD:main` —— 需求方会频繁改，远端只当快照，不保留旧历史。
+ * git 目录不放进白名单：`--git-dir=<库根>/.git-backup` + `--work-tree=<库根>/<白名单第一个>`，
+ * 白名单里不会多 .git，也不会被 Obsidian 监听 / 被 RAG 索引。
+ * 推之前先扫大文件（≥ gitBackupBigFileMB，默认 5MB）弹窗列清单让用户确认（GitHub 单文件上限 100MB）。 */
+
+const GIT_BACKUP_DEFAULT_REPO = "git@github.com:xyblue135/obsidian_data.git";
+const GIT_BACKUP_GITDIR_NAME = ".git-backup";
+const GIT_BACKUP_BIG_MB = 5;
+const GIT_BACKUP_STEP_TIMEOUT_MS = 10 * 60 * 1000;
+const GIT_BACKUP_PUSH_TIMEOUT_MS = 15 * 60 * 1000;
+
+function gitBackupPaths(vaultRoot, whitelist) {
+    const path = nodeRequire("path");
+    const root = String(vaultRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const wl = normalizeWhitelist(whitelist == null ? DEFAULT_WHITELIST : whitelist);
+    const first = wl[0] || "";
+    if (!path || !root || !first) return null;
+    return {
+        root,
+        rel: first,
+        workTree: path.join(root, first),
+        gitDir: path.join(root, GIT_BACKUP_GITDIR_NAME),
+    };
+}
+
+/* 扫白名单目录里 ≥ minBytes 的文件，按大小降序（只读，不改任何文件） */
+function scanBigFiles(root, minBytes) {
+    const fs = nodeRequire("fs"), path = nodeRequire("path");
+    const out = [];
+    if (!fs || !path || !root) return out;
+    const limit = Number(minBytes) > 0 ? Number(minBytes) : GIT_BACKUP_BIG_MB * 1024 * 1024;
+    const walk = (abs) => {
+        let ents = [];
+        try { ents = fs.readdirSync(abs, { withFileTypes: true }); } catch (e) { return; }
+        for (const e of ents) {
+            if (e.name === ".git" || e.name === GIT_BACKUP_GITDIR_NAME) continue;
+            const p = path.join(abs, e.name);
+            if (e.isDirectory()) { walk(p); continue; }
+            if (!e.isFile()) continue;
+            try {
+                const st = fs.statSync(p);
+                if (st.size >= limit) out.push({ rel: path.relative(root, p).replace(/\\/g, "/"), size: st.size });
+            } catch (err) { /* 读不到就跳过（被占用 / 权限） */ }
+        }
+    };
+    walk(root);
+    out.sort((a, b) => b.size - a.size);
+    return out;
+}
+
+function gitExec(gitBin, args, opts) {
+    return new Promise((resolve) => {
+        const cp = nodeRequire("child_process");
+        if (!cp) return resolve({ ok: false, code: -1, stdout: "", stderr: "当前环境没有 child_process（只有桌面端能备份）" });
+        const o = opts || {};
+        const env = Object.assign({}, process.env || {}, { GIT_TERMINAL_PROMPT: "0" });
+        /* Electron 里 process.env.HOME 常常没设；git / ssh 找 ~/.gitconfig 与 ~/.ssh 要用它 */
+        try {
+            if (!env.HOME) {
+                const os = nodeRequire("os");
+                if (os) env.HOME = os.homedir();
+            }
+        } catch (e) { }
+        try {
+            cp.execFile(gitBin || "git", args, {
+                cwd: o.cwd,
+                windowsHide: true,
+                timeout: o.timeoutMs || GIT_BACKUP_STEP_TIMEOUT_MS,
+                maxBuffer: 32 * 1024 * 1024,
+                env,
+            }, (err, stdout, stderr) => {
+                resolve({
+                    ok: !err,
+                    code: err && typeof err.code === "number" ? err.code : (err ? 1 : 0),
+                    message: err ? String(err.message || err) : "",
+                    stdout: String(stdout || ""),
+                    stderr: String(stderr || ""),
+                });
+            });
+        } catch (err) {
+            resolve({ ok: false, code: -1, message: String((err && err.message) || err), stdout: "", stderr: "" });
+        }
+    });
+}
+
+/* 本机 git 可执行文件：先试 PATH 里的 git，再试 Git for Windows 的常见安装位置 */
+async function findGitBinary(run) {
+    const doRun = run || gitExec;
+    const fs = nodeRequire("fs");
+    const env = process.env || {};
+    const pf = env.ProgramFiles || "C:/Program Files";
+    const pf86 = env["ProgramFiles(x86)"] || "C:/Program Files (x86)";
+    const local = env.LOCALAPPDATA || "";
+    const cands = ["git", pf + "/Git/cmd/git.exe", pf86 + "/Git/cmd/git.exe"];
+    if (local) cands.push(local + "/Programs/Git/cmd/git.exe");
+    for (const c of cands) {
+        if (c !== "git" && !(fs && fs.existsSync(c))) continue;
+        const r = await doRun(c, ["--version"], { timeoutMs: 8000 });
+        if (r && r.ok) return c;
+    }
+    return "";
+}
+
+function gitBrief(r) {
+    if (!r) return "";
+    const s = String(r.stderr || "").trim() || String(r.stdout || "").trim() || String(r.message || "").trim();
+    return s.length > 400 ? s.slice(0, 400) + "…" : s;
+}
+
+/* 备份主流程（纯 Node 子进程，不依赖 Obsidian）。
+ * opts: { vaultRoot, whitelist } 或 { workTree, gitDir }；repo / gitBin / message / run（测试注入）/ timeoutMs
+ * 返回 { ok, message, changed, pushed, changedCount, steps, workTree, gitDir } */
+async function gitBackupRun(opts) {
+    const o = opts || {};
+    const fs = nodeRequire("fs");
+    const run = o.run || gitExec;
+    const git = o.gitBin || "git";
+    const paths = (o.gitDir && o.workTree) ? { gitDir: o.gitDir, workTree: o.workTree } : gitBackupPaths(o.vaultRoot, o.whitelist);
+    const steps = [];
+    const fail = (message) => ({ ok: false, message, changed: false, pushed: false, steps, workTree: paths && paths.workTree, gitDir: paths && paths.gitDir });
+    if (!paths) return { ok: false, message: "没有库根 / 白名单目录", changed: false, pushed: false, steps };
+    if (fs && !fs.existsSync(paths.workTree)) return { ok: false, message: "找不到白名单目录：" + paths.workTree, changed: false, pushed: false, steps };
+    const repo = String(o.repo || GIT_BACKUP_DEFAULT_REPO).trim();
+    if (!repo) return { ok: false, message: "备份仓库地址是空的", changed: false, pushed: false, steps };
+    const gd = ["--git-dir=" + paths.gitDir, "--work-tree=" + paths.workTree];
+    const step = async (label, args, extra) => {
+        const r = await run(git, gd.concat(args), Object.assign({ cwd: paths.workTree }, extra || {}));
+        const res = r || { ok: false, stdout: "", stderr: "" };
+        steps.push({ label, ok: !!res.ok, out: gitBrief(res) });
+        return res;
+    };
+
+    /* 1) init（已有仓库时是 re-init，不会动历史） */
+    let r = await step("init", ["init", "-b", "main"]);
+    if (!r.ok) return fail("git init 失败：" + gitBrief(r));
+
+    /* 2) 配置（幂等）：remote + 中文文件名不转义 + 不改行尾 + core.worktree */
+    const cfgs = [
+        ["remote.origin.url", repo],
+        ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+        ["core.quotepath", "false"],
+        ["core.autocrlf", "false"],
+        ["core.worktree", paths.workTree],
+        /* 关掉 git 自己的自动 gc / 维护：大仓首次 commit 会 fork 后台 gc 继承 stderr 管道，
+         * execFile 会一直等到 gc 结束（实测 4000+ 文件时 5 分钟超时）——手动备份不需要它 */
+        ["gc.auto", "0"],
+        ["maintenance.auto", "false"],
+    ];
+    for (const [k, v] of cfgs) {
+        r = await step("config " + k, ["config", k, v]);
+        if (!r.ok) return fail("git config " + k + " 失败：" + gitBrief(r));
+    }
+
+    /* 3) add -A */
+    r = await step("add", ["add", "-A"], { timeoutMs: o.timeoutMs || GIT_BACKUP_STEP_TIMEOUT_MS });
+    if (!r.ok) return fail("git add 失败：" + gitBrief(r));
+
+    /* 4) 看有没有变更 */
+    const st = await run(git, gd.concat(["status", "--porcelain"]), { cwd: paths.workTree });
+    const statusOut = (st && st.ok) ? String(st.stdout || "") : "";
+    const changedLines = statusOut.split(/\r?\n/).filter((x) => x.trim().length > 0);
+    const changed = changedLines.length > 0;
+
+    /* 5) commit（只在有变更时） */
+    if (changed) {
+        const msg = o.message || ("备份 " + fmtDateTime(Date.now()));
+        r = await step("commit", ["commit", "-m", msg]);
+        if (!r.ok && /Please tell me who you are|user\.email|empty ident|user\.name/i.test(String(r.stderr || "") + String(r.stdout || ""))) {
+            await step("config user.name", ["config", "user.name", "obsidian-backup"]);
+            await step("config user.email", ["config", "user.email", "backup@localhost"]);
+            r = await step("commit", ["commit", "-m", msg]);
+        }
+        if (!r.ok) return fail("git commit 失败：" + gitBrief(r));
+    }
+
+    /* 6) 有没有 HEAD；空库（没任何文件）就到这儿：没什么可推的 */
+    const head = await run(git, gd.concat(["rev-parse", "--verify", "HEAD"]), { cwd: paths.workTree });
+    if (!head || !head.ok) {
+        return { ok: true, changed: false, pushed: false, steps, workTree: paths.workTree, gitDir: paths.gitDir, message: "白名单目录是空的，没有可备份的文件" };
+    }
+
+    /* 7) 强制推送（每次都 force：远端只当快照） */
+    r = await step("push", ["push", "--force", "origin", "HEAD:main"], { timeoutMs: o.timeoutMs || GIT_BACKUP_PUSH_TIMEOUT_MS });
+    if (!r.ok) {
+        const hint = /Permission denied|Authentication failed|could not read from remote|Host key/i.test(String(r.stderr || ""))
+            ? "（SSH / 凭据不通：确认本机能 ssh -T git@github.com）" : "";
+        return fail("git push 失败：" + gitBrief(r) + hint);
+    }
+    const message = changed ? ("已强制推送 " + changedLines.length + " 个文件变更") : "无变更（已确认远端一致）";
+    return { ok: true, message, changed, pushed: true, changedCount: changedLines.length, steps, workTree: paths.workTree, gitDir: paths.gitDir };
+}
+
+function gitBackupStatusText(settings) {
+    const s = settings || {};
+    const at = s.gitBackupLastAt ? fmtDateTime(s.gitBackupLastAt) : "";
+    if (!at) return "还没备份过。";
+    return "上次备份：" + at + (s.gitBackupLastOk === false ? " · 失败：" : " · 成功：") + String(s.gitBackupLastMsg || "");
+}
+
+/* 大文件确认框：推之前把 ≥ 阈值的文件列出来，用户点「继续推送」才真的跑 */
+class GitBackupConfirmModal extends obsidian_1.Modal {
+    constructor(app, files, minMB, onOk, onCancel) {
+        super(app);
+        this.files = files || [];
+        this.minMB = Number(minMB) || GIT_BACKUP_BIG_MB;
+        this._onOk = onOk || null;
+        this._onCancel = onCancel || null;
+        this.confirmed = false;
+        this.cancelled = false;
+    }
+    onOpen() {
+        const el = this.contentEl;
+        try { el.empty(); } catch (e) { }
+        el.createEl("h4", { text: "备份到 GitHub：有 " + this.files.length + " 个大文件（≥ " + this.minMB + " MB）" });
+        const total = this.files.reduce((a, f) => a + (Number(f.size) || 0), 0);
+        el.createEl("p", { cls: "setting-item-description" }).setText(
+            "这些文件会一起进 git 历史（以后删了也还在历史里，仓库只会更大）；GitHub 单文件上限 100MB，超过会被拒。合计 " +
+            fmtFileSize(total) + "，确认后继续推送：");
+        const ul = el.createEl("ul", { cls: "qf-gitbackup-biglist" });
+        this.files.slice(0, 30).forEach((f) => ul.createEl("li", { text: fmtFileSize(f.size) + "  " + f.rel }));
+        if (this.files.length > 30) ul.createEl("li", { text: "…… 还有 " + (this.files.length - 30) + " 个" });
+        const btns = el.createEl("div", { cls: "qf-gitbackup-btns" });
+        const okBtn = btns.createEl("button", { cls: "mod-cta", text: "继续推送（" + this.files.length + " 个大文件）" });
+        okBtn.addEventListener("click", () => {
+            this.confirmed = true;
+            try { this.close(); } catch (e) { }
+            if (this._onOk) this._onOk();
+        });
+        const cancelBtn = btns.createEl("button", { text: "取消" });
+        cancelBtn.addEventListener("click", () => {
+            this.cancelled = true;
+            try { this.close(); } catch (e) { }
+            if (this._onCancel) this._onCancel();
+        });
+    }
+    /* 点右上角 X / 按 ESC 关掉：没点过两个按钮就按「取消」算，免得 gitBackupNow 的 Promise 一直挂着 */
+    onClose() {
+        try { this.contentEl.empty(); } catch (e) { }
+        if (!this.confirmed && !this.cancelled) {
+            this.cancelled = true;
+            if (this._onCancel) this._onCancel();
+        }
+    }
+}
+
 class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
     constructor(app, plugin) {
         super(app, plugin);
@@ -5631,6 +7533,47 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     });
                 t.inputEl.rows = 3;
             });
+
+        containerEl.createEl("h4", { text: "GitHub 备份" });
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "把白名单目录整个快照推到 GitHub 私有仓库。调本机 git + 你已配好的 SSH key，不存 token；" +
+            "每次都是强制推送覆盖远端 main（远端只当快照，不留旧历史）。git 数据放在库根 .git-backup（不在白名单里、不参与索引）。只有桌面端可用。"
+        );
+
+        new obsidian_1.Setting(containerEl)
+            .setName("立即备份到 GitHub")
+            .setDesc("把白名单目录推一次（首次要建 git 仓库并打全部对象，362MB 可能要几十秒）。推之前会扫 ≥ " +
+                (Number(this.plugin.settings.gitBackupBigFileMB) || GIT_BACKUP_BIG_MB) + " MB 的大文件并弹框列出来确认。")
+            .addButton((b) => b.setButtonText("立即备份").setCta().onClick(() => {
+                this.plugin.gitBackupNow().catch((e) => new obsidian_1.Notice("GitHub 备份失败：" + ((e && e.message) || e)));
+            }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("备份仓库")
+            .setDesc("git 远程地址；默认的仓库是私有仓，走 SSH（git@github.com:…）。")
+            .addText((t) => t
+                .setPlaceholder(GIT_BACKUP_DEFAULT_REPO)
+                .setValue(String(this.plugin.settings.gitBackupRepo || GIT_BACKUP_DEFAULT_REPO))
+                .onChange(async (v) => {
+                    this.plugin.settings.gitBackupRepo = String(v == null ? "" : v).trim() || GIT_BACKUP_DEFAULT_REPO;
+                    await this.plugin.saveSettings();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("大文件提示阈值（MB）")
+            .setDesc("推送前扫描这个大小以上的文件；有就弹框列出来确认。默认 5（当前库里命中：33.1MB 的 apk、6.0MB 的 mp4）。")
+            .addText((t) => t
+                .setPlaceholder("5")
+                .setValue(String(this.plugin.settings.gitBackupBigFileMB != null ? this.plugin.settings.gitBackupBigFileMB : GIT_BACKUP_BIG_MB))
+                .onChange(async (v) => {
+                    const n = Number(String(v == null ? "" : v).trim());
+                    this.plugin.settings.gitBackupBigFileMB = isFinite(n) && n > 0 ? Math.round(n) : GIT_BACKUP_BIG_MB;
+                    await this.plugin.saveSettings();
+                }));
+
+        const gitStatusEl = containerEl.createEl("p", { cls: "setting-item-description qf-gitbackup-status" });
+        gitStatusEl.setText(gitBackupStatusText(this.plugin.settings));
+        this.plugin._gitBackupStatusEl = gitStatusEl;
 
         new obsidian_1.Setting(containerEl)
             .setName("启动时打开左侧面板")
@@ -5701,13 +7644,13 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "元数据（模板 / 格式校验）" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "新建笔记按 14 键模板写 files/metadata.json：status / visibility / updated / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
+            "新建笔记按 14 键模板写 files/metadata.json：status / visibility / created / token_count 四个工作流键 + 10 个 AI_ 键（留空等生成）。" +
             "格式校验（原「元数据管理」插件的格式巡检）和 token 统计（原 Token 统计插件）都已并入本插件，那两个可以停用。"
         );
 
         new obsidian_1.Setting(containerEl)
             .setName("格式校验：巡检一次")
-            .setDesc("检查白名单内全部笔记的 14 个字段：键在不在、值空不空、格式对不对（数组结构 / ISO 时间 / 枚举取值范围 / 问答 [{q,a}]）、有没有超长。只报告，不调用 AI，不改任何文件。")
+            .setDesc("检查白名单内全部笔记的 14 个字段（键在不在、值空不空、格式对不对、有没有超长）；顺带扫一遍「孤儿附件」——文章 files/ 里没被任何白名单 md 引用的文件。只报告，不调用 AI，不改任何文件。")
             .addButton((b) => b.setButtonText("巡检").onClick(() => this.plugin.openFormatReport()));
 
         new obsidian_1.Setting(containerEl)
@@ -5763,7 +7706,7 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
         containerEl.createEl("h4", { text: "待完成进度" });
         new obsidian_1.Setting(containerEl)
             .setName("搁置阈值（天）")
-            .setDesc("筛「未完成」时，状态条会把 updated 早于这么多天的笔记算作搁置（原「待完成工作台」的阈值）。")
+            .setDesc("筛「未完成」时，状态条会把 created 早于这么多天的笔记算作搁置（原「待完成工作台」的阈值）。")
             .addSlider((s) => s
                 .setLimits(30, 365, 5)
                 .setValue(Number(this.plugin.settings.staleDays) || 90)
@@ -5819,13 +7762,13 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                 }));
 
         new obsidian_1.Setting(containerEl)
-            .setName("显示更新时间")
-            .setDesc("files/metadata.json 里的 updated（ISO 8601 时间，显示成 2026-12-08；没有就用文件修改时间）。" +
+            .setName("显示创建时间")
+            .setDesc("files/metadata.json 里的 created（ISO 8601 时间，显示成 2026-12-08；没有就用文件修改时间）。" +
                 "和其他两项一样只在第二行出现。")
             .addToggle((t) => t
-                .setValue(!!this.plugin.settings.showUpdated)
+                .setValue(!!this.plugin.settings.showCreated)
                 .onChange(async (v) => {
-                    this.plugin.settings.showUpdated = v;
+                    this.plugin.settings.showCreated = v;
                     await this.plugin.saveSettings();
                     this.plugin.refreshViews();
                 }));
@@ -5859,11 +7802,11 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
         );
         new obsidian_1.Setting(containerEl)
             .setName("索引哪些元数据（字段与范围）")
-            .setDesc("打开 RAG 设置弹窗，逐项选择 status / visibility / AI_freshness 扫描哪些值、updated / AI_last_verified 的时间范围、AI_technical_depth 的深度范围，其余字段看 / 不看，以及返回篇数 topK。")
+            .setDesc("打开 RAG 设置弹窗，逐项选择 status / visibility / AI_freshness 扫描哪些值、created / AI_last_verified 的时间范围、AI_technical_depth 的深度范围，其余字段看 / 不看，以及返回篇数 topK。")
             .addButton((b) => b.setButtonText("打开 RAG 设置").onClick(() => this.plugin.openRagSettings()));
         new obsidian_1.Setting(containerEl)
             .setName("建立 / 更新 RAG 索引")
-            .setDesc("按当前 RAG 设置把白名单内的文章增量更新一遍：没变的文章 / 文本块直接复用旧向量，只算新增或改过的块。Obsidian 渲染进程只能单线程，全库首次建索引约 20~35 分钟（有进度提示）；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（本机约 10 分钟），再回来点更新。")
+            .setDesc("手动按当前 RAG 设置把白名单内的文章增量更新一遍：没变的文章 / 文本块直接复用旧向量，只算新增或改过的块。检索时不会自动重建（与面板顶栏「重建RAG」同一个动作）。Obsidian 渲染进程只能单线程，全库首次建索引约 20~35 分钟（有进度提示）；想快可在插件目录跑 node tools/rag-build.js --threads 4 预建（本机约 10 分钟），再回来点更新。")
             .addButton((b) => b.setButtonText("更新索引").onClick(() => this.plugin.ragRebuildFromCommand().catch((e) => new obsidian_1.Notice("RAG 索引失败：" + ((e && e.message) || e)))));
         new obsidian_1.Setting(containerEl)
             .setName("RAG 目录（相对库根）")
@@ -5880,6 +7823,155 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
                     this.plugin.markRagDirty();
                     this.plugin.refreshViews();
                 }));
+
+        containerEl.createEl("h4", { text: "AI 问答（本地 Ollama）" });
+        containerEl.createEl("p", { cls: "setting-item-description" }).setText(
+            "AI · RAG 标签页顶栏的「AI」按钮打开后：先做本地 RAG 检索，再把命中的片段（按篇数 / 字数上限截取）发给本机 Ollama 的 /api/chat 作答；" +
+            "回答里用 [1][2] 标引用、和下面的结果卡片编号一一对应。请求由 Obsidian 发出、只连这里填的地址，不出网。"
+        );
+        new obsidian_1.Setting(containerEl)
+            .setName("Ollama 地址")
+            .setDesc("默认 http://127.0.0.1:11434；改了 OLLAMA_HOST 或跑在别的端口就填实际地址。")
+            .addText((t) => t
+                .setPlaceholder("http://127.0.0.1:11434")
+                .setValue(String(this.plugin.settings.aiBaseUrl || "http://127.0.0.1:11434"))
+                .onChange(async (v) => {
+                    const s = String(v == null ? "" : v).trim().replace(/\/+$/, "");
+                    this.plugin.settings.aiBaseUrl = s || "http://127.0.0.1:11434";
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("对话模型")
+            .setDesc("Ollama 里的模型名，如 qwen3:8b / qwen3-vl:4b（必须是本机已经 ollama pull 过的）。8GB 显存建议 7~8B 的 Q4 量化。")
+            .addText((t) => t
+                .setPlaceholder("qwen3:8b")
+                .setValue(String(this.plugin.settings.aiModel || "qwen3:8b"))
+                .onChange(async (v) => {
+                    const s = String(v == null ? "" : v).trim();
+                    this.plugin.settings.aiModel = s || "qwen3:8b";
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("测试连接")
+            .setDesc("问一下 Ollama 的版本和本机已装模型，确认地址、模型名对不对。")
+            .addButton((b) => b.setButtonText("测试连接").onClick(async () => {
+                const r = await this.plugin.aiTestConnection();
+                if (r.ok) {
+                    new obsidian_1.Notice("Ollama " + (r.version || "?") + " 已连上：本机 " + r.models.length + " 个模型（" + r.models.join("、") + "）" +
+                        (r.modelInstalled ? "；当前模型 " + r.model + " 已装" : "；⚠ 当前模型 " + r.model + " 不在列表里，先 ollama pull " + r.model));
+                } else {
+                    new obsidian_1.Notice("连不上 Ollama（" + r.baseUrl + "）：" + r.error);
+                }
+            }));
+        new obsidian_1.Setting(containerEl)
+            .setName("深度思考")
+            .setDesc("qwen3 系打开后会先输出一大段思考过程再作答（慢 5~10 倍、多上千 token）。日常问答默认关；需要更稳的推理再开。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.aiThink)
+                .onChange(async (v) => {
+                    this.plugin.settings.aiThink = !!v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("流式输出（默认关）")
+            .setDesc("打开后回答逐字显示（fetch 读 /api/chat 的 NDJSON 流）；关着则等模型全部答完一次性显示。面板顶栏 AI 行的「流式」按钮是同一个开关。")
+            .addToggle((t) => t
+                .setValue(!!this.plugin.settings.aiStream)
+                .onChange(async (v) => {
+                    this.plugin.settings.aiStream = !!v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("让 AI 读取元数据（默认开）")
+            .setDesc("总开关。开着：检索到的元数据块（AI 摘要 / 点评 / 问答等，来自 files/metadata.json）会跟正文片段一起喂给模型；关掉：只喂笔记正文，元数据块不进上下文（索引与召回不变）。面板顶栏 AI 行的「元数据」按钮是同一个开关。")
+            .addToggle((t) => t
+                .setValue(this.plugin.settings.aiUseMeta !== false)
+                .onChange(async (v) => {
+                    this.plugin.settings.aiUseMeta = !!v;
+                    await this.plugin.saveSettings();
+                    this.plugin.refreshViews();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("上下文长度（num_ctx）")
+            .setDesc("默认 8192。qwen3:8b 在 8GB 显存上 8192 已接近满（约 7.5GB），再大会溢出到内存反而慢；换成小模型可以调大。")
+            .addText((t) => t
+                .setPlaceholder("8192")
+                .setValue(String(this.plugin.settings.aiNumCtx != null ? this.plugin.settings.aiNumCtx : 8192))
+                .onChange(async (v) => {
+                    const n = Number(String(v == null ? "" : v).trim());
+                    this.plugin.settings.aiNumCtx = isFinite(n) && n > 0 ? Math.round(n) : 8192;
+                    await this.plugin.saveSettings();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("回答上限（token）")
+            .setDesc("num_predict，默认 700。qwen3:8b 本机约 43 token/秒，700 大概 15 秒内说完；觉得啰嗦就调小。")
+            .addText((t) => t
+                .setPlaceholder("700")
+                .setValue(String(this.plugin.settings.aiMaxTokens != null ? this.plugin.settings.aiMaxTokens : 700))
+                .onChange(async (v) => {
+                    const n = Number(String(v == null ? "" : v).trim());
+                    this.plugin.settings.aiMaxTokens = isFinite(n) && n > 0 ? Math.round(n) : 700;
+                    await this.plugin.saveSettings();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("参考篇数上限")
+            .setDesc("喂给模型最多几篇文章的片段，默认 5。越多越全但越慢（上下文也更容易截断）。")
+            .addText((t) => t
+                .setPlaceholder("5")
+                .setValue(String(this.plugin.settings.aiContextNotes != null ? this.plugin.settings.aiContextNotes : 5))
+                .onChange(async (v) => {
+                    const n = Number(String(v == null ? "" : v).trim());
+                    this.plugin.settings.aiContextNotes = isFinite(n) && n > 0 ? Math.round(n) : 5;
+                    await this.plugin.saveSettings();
+                }));
+        new obsidian_1.Setting(containerEl)
+            .setName("片段字数上限")
+            .setDesc("喂给模型的片段总字数，默认 5000（约 3500 token）；超出的截断，回答上方会注明「片段已截断」。实际还会按 num_ctx 自动封顶（约 num_ctx × 1.2 字），防止撑爆上下文。")
+            .addText((t) => t
+                .setPlaceholder("5000")
+                .setValue(String(this.plugin.settings.aiContextChars != null ? this.plugin.settings.aiContextChars : 5000))
+                .onChange(async (v) => {
+                    const n = Number(String(v == null ? "" : v).trim());
+                    this.plugin.settings.aiContextChars = isFinite(n) && n > 0 ? Math.round(n) : 5000;
+                    await this.plugin.saveSettings();
+                }));
+
+        new obsidian_1.Setting(containerEl)
+            .setName("系统提示词（查笔记问答）")
+            .setDesc("留空 = 用内置默认（只根据片段作答、标 [n] 引用、400 字以内、时效提醒）。想换语气 / 长度 / 规则可以改这里；改坏了点「恢复默认」。")
+            .addTextArea((t) => {
+                t.setPlaceholder(AI_PROMPT_RAG_DEFAULT).setValue(String(this.plugin.settings.aiPromptRag || ""));
+                if (t.inputEl) { try { t.inputEl.rows = 6; } catch (e) { } }
+                t.onChange(async (v) => {
+                    this.plugin.settings.aiPromptRag = String(v == null ? "" : v).trim();
+                    await this.plugin.saveSettings();
+                });
+            })
+            .addButton((b) => b.setButtonText("恢复默认").onClick(async () => {
+                this.plugin.settings.aiPromptRag = "";
+                await this.plugin.saveSettings();
+                this.display();
+            }));
+        new obsidian_1.Setting(containerEl)
+            .setName("系统提示词（不查笔记的纯 AI）")
+            .setDesc("RAG 关着或没就绪时走纯 AI 作答；留空 = 用内置默认（凭知识答、别编版本号 / 命令）。")
+            .addTextArea((t) => {
+                t.setPlaceholder(AI_PROMPT_PLAIN_DEFAULT).setValue(String(this.plugin.settings.aiPromptPlain || ""));
+                if (t.inputEl) { try { t.inputEl.rows = 4; } catch (e) { } }
+                t.onChange(async (v) => {
+                    this.plugin.settings.aiPromptPlain = String(v == null ? "" : v).trim();
+                    await this.plugin.saveSettings();
+                });
+            })
+            .addButton((b) => b.setButtonText("恢复默认").onClick(async () => {
+                this.plugin.settings.aiPromptPlain = "";
+                await this.plugin.saveSettings();
+                this.display();
+            }));
 
         containerEl.createEl("h4", { text: "查询语法" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
@@ -5902,7 +7994,7 @@ const META_CARD_SETTING = "metaCardInNote";
 const META_EDIT_FIELDS = [
     { key: "status", kind: "select", options: [{ value: "未完成", label: "未完成" }, { value: "完成", label: "完成" }] },
     { key: "visibility", kind: "select", options: [{ value: "私密", label: "私密" }, { value: "开放", label: "开放" }] },
-    { key: "updated", kind: "text", hint: "ISO 8601" },
+    { key: "created", kind: "text", hint: "ISO 8601" },
     { key: "token_count", kind: "number" },
     { key: "AI_last_verified", kind: "text", hint: "ISO 8601" },
     { key: "AI_title", kind: "lines", hint: "一行一个标题" },
@@ -5924,7 +8016,7 @@ const META_EDIT_FIELDS = [
 ];
 
 const META_FIELD_LABELS = {
-    status: "状态", visibility: "可见性", updated: "更新时间", token_count: "token 数",
+    status: "状态", visibility: "可见性", created: "创建时间", token_count: "token 数",
     AI_last_verified: "AI 复检时间", AI_title: "AI 标题", AI_tags: "AI 标签",
     AI_freshness: "时效", AI_technical_depth: "技术深度", AI_freshness_note: "时效说明",
     AI_summary_short: "短摘要", AI_summary_long: "长摘要", AI_take: "一句话点评", AI_qa: "面试问答",
@@ -6006,7 +8098,7 @@ function validateMetaEdit(meta) {
         const v = meta[k];
         const text = asFormatText(v);
         if (isBlankValue(v)) {
-            if (k === "status" || k === "visibility" || k === "updated" || k === "token_count") {
+            if (k === "status" || k === "visibility" || k === "created" || k === "token_count") {
                 errs.push(META_FIELD_LABELS[k] + "（" + k + "）不能为空");
             }
             continue;
@@ -6032,8 +8124,8 @@ function metaCardView(meta) {
         freshness: normalizeFreshness(m.AI_freshness),
         depth: m.AI_technical_depth == null || m.AI_technical_depth === "" ? null : numOf(m.AI_technical_depth),
         tokens: numOf(m.token_count),
-        updatedRaw: m.updated == null ? "" : String(m.updated),
-        updated: parseStamp(m.updated),
+        createdRaw: m.created == null ? "" : String(m.created),
+        created: parseStamp(m.created),
         verifiedRaw: m.AI_last_verified == null ? "" : String(m.AI_last_verified),
         verified: parseStamp(m.AI_last_verified),
         titles,
@@ -6197,7 +8289,7 @@ class NoteMetaCard {
         if (vm.freshness) badge(FRESH_LABEL[vm.freshness] || String(vm.freshness), "fresh-" + vm.freshness);
         if (vm.depth != null) badge("深度 " + vm.depth);
         if (vm.tokens != null) badge("token " + vm.tokens);
-        if (vm.updated) badge("更新 " + fmtDateTime(vm.updated));
+        if (vm.created) badge("创建 " + fmtDateTime(vm.created));
 
         head.createDiv({ cls: "qf-meta-spacer" });
         const btnExpand = head.createEl("button", { cls: "qf-meta-btn", text: openAll ? "收起" : "展开" });
@@ -6225,9 +8317,9 @@ class NoteMetaCard {
             r.createSpan({ cls: "qf-meta-k", text: label });
             r.createSpan({ cls: "qf-meta-v", text });
         };
-        /* 时间放最前面（复检 / 更新时间是文章新鲜度的第一判断依据，不该压在底部）；
+        /* 时间放最前面（复检 / 创建时间是文章新鲜度的第一判断依据，不该压在底部）；
          * 一律显示完整本地时间 YYYY-MM-DD HH:mm:ss，不显示 ISO 原串也不只留日期。 */
-        row("更新时间", vm.updated ? fmtDateTime(vm.updated) : vm.updatedRaw);
+        row("创建时间", vm.created ? fmtDateTime(vm.created) : vm.createdRaw);
         row("复检", vm.verified ? fmtDateTime(vm.verified) : vm.verifiedRaw);
         /* AI_title：候选标题每个占一行（qf-meta-v 本来就是 pre-wrap） */
         row("标题", vm.titles.join("\n"));
@@ -6339,6 +8431,75 @@ class NoteMetaCard {
     }
 }
 
+/* ---------------- 顶栏面包屑定位（4.12.0） ----------------
+ * Obsidian 的 Markdown 视图会在顶栏渲染文章所在目录的面包屑（.view-header-breadcrumb），
+ * 原生在每段 span 上绑了 click -> file-explorer 的 revealInFolder（切到原生「文件」标签页）。
+ * files-diy 在 document 捕获阶段先接住点击：命中的是面包屑、文章在白名单里、且树里能找到
+ * 对应目录/笔记，就拦掉这次点击，改在本插件面板里展开 + 选中 + 滚到眼前；否则原样放行。 */
+function elHasClassSafe(el, cls) {
+    if (!el) return false;
+    try {
+        if (el.classList && typeof el.classList.contains === "function") return el.classList.contains(cls);
+    } catch (e) { }
+    try {
+        if (typeof el.hasClass === "function") return el.hasClass(cls);
+    } catch (e) { }
+    return false;
+}
+
+function closestHeaderBreadcrumb(target) {
+    let el = target || null;
+    let guard = 0;
+    while (el && guard++ < 40) {
+        if (elHasClassSafe(el, "view-header-breadcrumb")) return el;
+        el = el.parentElement || el.parentNode || el.parent || null;
+    }
+    return null;
+}
+
+/* 同一组面包屑里的所有段（按文档顺序）。真 DOM 走 querySelectorAll；离线替身走 children 遍历 */
+function collectHeaderBreadcrumbs(seg) {
+    const parent = seg && (seg.parentElement || seg.parentNode || seg.parent);
+    if (!parent) return [];
+    let list = null;
+    try {
+        if (typeof parent.querySelectorAll === "function") {
+            list = Array.prototype.slice.call(parent.querySelectorAll(".view-header-breadcrumb"));
+        }
+    } catch (e) { list = null; }
+    if (!list) {
+        list = [];
+        const walk = (n, out) => {
+            const kids = (n && n.children) || [];
+            for (let i = 0; i < kids.length; i++) {
+                const c = kids[i];
+                if (elHasClassSafe(c, "view-header-breadcrumb")) out.push(c);
+                walk(c, out);
+            }
+        };
+        walk(parent, list);
+    }
+    return list;
+}
+
+/* 在目录树里找定位目标：先按被点的目录路径找同 relPath 的节点（压平后的笔记 relPath 就是
+ * 它所在的文章目录），找不到再按文章路径兜底（例如点的是白名单容器那一层，树里没这行）。 */
+function findTreeLocateTarget(tree, dirPath, notePath) {
+    if (!tree) return null;
+    const wantDir = String(dirPath || "").replace(/^\/+|\/+$/g, "");
+    const wantNote = String(notePath || "");
+    let byDir = null, byNote = null;
+    const walk = (n) => {
+        if (!n || (byDir && byNote)) return;
+        if (!byDir && wantDir && n.relPath === wantDir) byDir = n;
+        if (!byNote && wantNote && n.type === "note" && n.item && n.item.path === wantNote) byNote = n;
+        const kids = n.children || [];
+        for (let i = 0; i < kids.length; i++) walk(kids[i]);
+    };
+    walk(tree);
+    return byDir || byNote;
+}
+
 /* ---------------- 插件入口 ---------------- */
 
 class FilesDiyPlugin extends obsidian_1.Plugin {
@@ -6356,15 +8517,21 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.metaLoaded = false;
         this._metaTimer = 0;
         this.metaReady = this.loadAllMetadata().catch((e) => { console.warn("[files-diy] 加载元数据失败", e); });
+        /* 启动后粗查一次：索引比白名单里最新的 md 还旧（离线改过文章）→ 只亮「有改动」提示，不自动重建 */
+        Promise.resolve(this.metaReady).then(() => this.checkRagStaleOnStartup()).catch(() => { });
         /* 右侧栏元数据面板（4.2.0）：只同步面板视图；_metaCardTimer 做刷新防抖 */
         this._metaTargetPath = "";
         this._metaCardTimer = 0;
-        /* RAG 运行时（4.8.0）：引擎懒加载；_ragDirty = 文章/元数据变过，下次检索前先增量更新 */
+        /* RAG 运行时（4.8.0）：引擎懒加载；_ragDirty = 白名单文章 / 元数据变过
+         *（4.15.0 起只是「有改动」提示，索引由用户点「重建RAG」手动重建） */
         this._ragDirty = false;
         this._ragEngine = null;
         this._ragEngineLib = null;
         this._ragThreads = 0;
         this._ragBuild = null;
+        /* 孤儿附件扫描缓存（4.17.0）：null = 还没扫 / 已失效；byNote 按笔记路径挂 */
+        this.orphanCache = null;
+        this._orphanPromise = null;
         this._unloading = false;
         this._layoutReady = false;
         this._aiOpenTimer = 0;
@@ -6372,6 +8539,13 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         this.registerView(VIEW_TYPE, (leaf) => new FilesDiyView(leaf, this));
         this.registerView(RAG_VIEW_TYPE, (leaf) => new FilesDiyAiView(leaf, this));
         this.registerView(META_VIEW_TYPE, (leaf) => new MetaPanelView(leaf, this));
+
+        /* 顶栏面包屑点击改道（4.12.0）：必须在 document 捕获阶段注册，才抢在原生 span 监听器前面 */
+        try {
+            if (typeof document !== "undefined" && typeof this.registerDomEvent === "function") {
+                this.registerDomEvent(document, "click", (evt) => { this.handleHeaderBreadcrumbClick(evt); }, true);
+            }
+        } catch (e) { /* 没有 DOM / 老环境：不挂，行为同原生 */ }
 
         // 拼音表预热（不阻塞启动）
         ensurePinyin(this.app, this.manifest.dir);
@@ -6420,7 +8594,7 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         /* 元数据格式校验：原 metadata-ai 的「格式巡检」并入，纯本地正则，不调用 AI */
         this.addCommand({
             id: "format-report",
-            name: "元数据格式校验：巡检白名单内全部笔记（14 键）",
+            name: "格式校验：巡检白名单内全部笔记（14 键 + 孤儿附件）",
             callback: () => this.openFormatReport(),
         });
         /* Token 统计：原 char-count-updater 并入 */
@@ -6435,6 +8609,12 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             name: "RAG：建立 / 更新本地检索索引（ONNX，离线）",
             callback: () => { void this.ragRebuildFromCommand().catch((e) => console.warn("[files-diy] RAG 索引失败", e)); },
         });
+        /* GitHub 备份（4.23.0）：白名单目录快照 → GitHub 私有仓（本机 git + SSH，强制推送） */
+        this.addCommand({
+            id: "git-backup",
+            name: "备份到 GitHub（白名单目录强制推送到远程）",
+            callback: () => { void this.gitBackupNow().catch((e) => console.warn("[files-diy] GitHub 备份失败", e)); },
+        });
 
         // 侧栏图标：默认关（用户明确不要，只留左侧面板 tab）
         if (this.settings.ribbonIcon) {
@@ -6443,9 +8623,17 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
 
         // 文件 / 元数据变化 -> 防抖刷新面板
-        const dirty = () => {
+        // RAG 只对「白名单 md / 它的 files/metadata.json」标脏（库外目录、别的插件写文件都不算）；
+        // 脏了也只是亮提示，索引由用户点「重建RAG」手动重建（4.15.0）
+        const dirty = (file, oldPath) => {
             this.index.markDirty();
-            this._ragDirty = true;
+            if (this.isRagRelevant(file) || (oldPath && this.isRagRelevant(oldPath))) this._ragDirty = true;
+            /* 孤儿附件只跟 md 内容 / 附件增删有关：只改 metadata.json（如 token_count）不重置缓存 */
+            const isMeta = (x) => {
+                const p = typeof x === "string" ? x : ((x && x.path) || "");
+                return /\/files\/metadata\.json$/.test(p);
+            };
+            if (!isMeta(file) && !isMeta(oldPath)) this.invalidateOrphans();
             this.scheduleRefresh();
         };
         this.registerEvent(this.app.vault.on("create", dirty));
@@ -6516,6 +8704,84 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         });
     }
 
+    /* 顶栏面包屑点击改道（4.12.0）：
+     * 原生把 click 绑在每段 .view-header-breadcrumb 自己身上（切到原生「文件」标签页并 reveal 目录）。
+     * 这里在捕获阶段先判断：是面包屑、这篇文章在白名单里、面包屑文字与文章目录逐段对得上、
+     * 且 files-diy 的树里确实有对应节点 —— 才拦掉这次点击，改在 files-diy 面板里定位。
+     * 只要有一项不成立就什么都不做，事件照常冒泡到原生监听器。 */
+    handleHeaderBreadcrumbClick(evt) {
+        try {
+            if (!evt || evt.defaultPrevented) return false;
+            if (typeof evt.button === "number" && evt.button !== 0) return false;
+            if (evt.ctrlKey || evt.metaKey || evt.altKey || evt.shiftKey) return false;
+            const seg = closestHeaderBreadcrumb(evt.target);
+            if (!seg) return false;
+            const segs = collectHeaderBreadcrumbs(seg);
+            const idx = segs.indexOf(seg);
+            if (idx < 0) return false;
+            const ws = this.app && this.app.workspace;
+            const file = ws && typeof ws.getActiveFile === "function" ? ws.getActiveFile() : null;
+            if (!file || !file.path || !/\.md$/i.test(file.path)) return false;
+            if (!pathInWhitelist(file.path, this.settings.whitelist)) return false;
+            const folderPath = (file.parent && file.parent.path) || String(file.path).replace(/\/[^/]+$/, "");
+            const parts = folderPath ? folderPath.split("/").filter(Boolean) : [];
+            /* 面包屑逐段 = 文章所在目录每一层；段数或文字对不上（不是这篇文章的头部 / DOM 变了）不插手 */
+            if (!parts.length || segs.length !== parts.length) return false;
+            for (let i = 0; i < parts.length; i++) {
+                if (String(segs[i].textContent || "").trim() !== parts[i]) return false;
+            }
+            const dirPath = parts.slice(0, idx + 1).join("/");
+            let tree = null;
+            try { tree = this.index && this.index.ensure().tree(); } catch (e) { tree = null; }
+            if (!tree || !findTreeLocateTarget(tree, dirPath, file.path)) return false;
+            /* 到这里才拦：原生监听器在 span 自己身上，捕获阶段停掉后它收不到 */
+            if (typeof evt.preventDefault === "function") evt.preventDefault();
+            if (typeof evt.stopImmediatePropagation === "function") evt.stopImmediatePropagation();
+            else if (typeof evt.stopPropagation === "function") evt.stopPropagation();
+            this.locateInPanel(dirPath, file.path);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /* 在左侧栏 files-diy 面板里定位到 dirPath / notePath：
+     * 面板开着就切到它的标签页 + 定位（并补一次滚动，防侧栏刚展开时还没布局）；
+     * 没开过就 activateView(true) 打开后再定位。 */
+    locateInPanel(dirPath, notePath) {
+        const ws = this.app && this.app.workspace;
+        if (!ws) return;
+        const run = (panel, leaf) => {
+            if (!panel || panel.destroyed) return false;
+            let ok = false;
+            try { ok = panel.locatePath(dirPath, notePath); } catch (e) { ok = false; }
+            if (ok) {
+                /* revealLeaf / 展开侧栏可能是异步的：下一帧再滚一次，确保目标行真的在可视区 */
+                window.setTimeout(() => {
+                    try {
+                        const cur = (leaf && leaf.view && leaf.view.panel) || panel;
+                        if (cur && cur.destroyed === false && typeof cur.scrollToActive === "function") cur.scrollToActive();
+                    } catch (e) { }
+                }, 80);
+            }
+            return ok;
+        };
+        let leaf = null;
+        try {
+            const leaves = ws.getLeavesOfType ? (ws.getLeavesOfType(VIEW_TYPE) || []) : [];
+            leaf = leaves[0] || null;
+        } catch (e) { leaf = null; }
+        const openPanel = leaf && leaf.view && leaf.view.panel;
+        if (openPanel) {
+            try { Promise.resolve(ws.revealLeaf(leaf)).catch(() => { }); } catch (e) { }
+            if (run(openPanel, leaf)) return;
+        }
+        Promise.resolve(this.activateView(true)).then((lf) => {
+            const p = lf && lf.view && lf.view.panel;
+            if (p) run(p, lf);
+        }).catch(() => { });
+    }
+
     onunload() {
         this._unloading = true;
         if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
@@ -6581,6 +8847,24 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         return this.metaStore.get(p) || null;
     }
 
+    /* 改名后把内存里的元数据表跟着挪到新路径（metadata.json 跟着文件夹搬了，内容没变，只是查表 key 变了） */
+    rekeyMeta(oldPath, newPath) {
+        if (!this.metaStore || !oldPath || !newPath || oldPath === newPath) return;
+        if (this.metaStore.has(oldPath)) {
+            const m = this.metaStore.get(oldPath);
+            this.metaStore.delete(oldPath);
+            this.metaStore.set(newPath, m);
+        }
+        /* 「最近打开」里记的也是 path，顺手改到新路径（只是浏览记录，不是元数据） */
+        const rn = this.settings && Array.isArray(this.settings.recentNotes) ? this.settings.recentNotes : null;
+        if (rn) {
+            let hit = false;
+            for (const r of rn) if (r && r.path === oldPath) { r.path = newPath; hit = true; }
+            if (hit) { try { Promise.resolve(this.saveSettings()).catch(() => { }); } catch (e) { } }
+        }
+        this._ragDirty = true;
+    }
+
     /* 全量读一遍白名单内每篇的 files/metadata.json。
      * 每批 64 个并发：771 个小 JSON 大约百来毫秒，比一把 Promise.all 稳。 */
     async loadAllMetadata() {
@@ -6595,7 +8879,6 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
         this.metaStore = map;
         this.metaLoaded = true;
-        this._ragDirty = true;               // 元数据换了：下次 RAG 检索前做一次增量更新
         if (this.index) { this.index.markDirty(); this.refreshViews(); }
         this.refreshNoteMetaCards();
         return map.size;
@@ -6732,7 +9015,9 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
     }
 
-    /* 检索：没有索引抛 code=NO_INDEX（面板据此显示「建立索引」）；索引不是最新就先增量更新 */
+    /* 检索：没有索引抛 code=NO_INDEX（面板据此显示「建立索引」）。
+     * 4.15.0 起检索永远直接用现有索引，不在检索前自动重建（那是每次搜索慢的根源）；
+     * 索引过期只把 _ragDirty 标出来，结果带 dirty:true 给界面提示，重建交给顶栏「重建RAG」/ 命令。 */
     async ragSearch(query, opts) {
         const q = String(query == null ? "" : query).trim();
         if (!q) return { query: "", results: [], stale: false };
@@ -6751,15 +9036,146 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         }
         const engine = await this.openRagEngine(o);
         if (!engine.index) engine.loadIndex();
-        if (this._ragDirty && o.sync !== false) {
-            try {
-                await this.buildRagIndex({ onProgress: o.onProgress });
-            } catch (e) {
-                console.warn("[files-diy] RAG 增量更新失败，沿用旧索引：", (e && e.message) || e);
-            }
-            if (!engine.index) engine.loadIndex();
+        const res = await engine.search(q, this.settings.ragSettings || undefined, o);
+        if (res) res.dirty = !!this._ragDirty;
+        return res;
+    }
+
+    /* RAG 连通性（4.19.0 面板顶栏的指示灯）：只做文件检查，不加载模型、毫秒级，可以轮询。
+     * 就绪 = lib/rag.js 拿得到 + 模型 / 词表 / ONNX 运行时都在 + 索引三件套齐。
+     * 返回 { ok, code, reason }；reason 是给悬停提示看的中文原因。 */
+    async ragHealth() {
+        const lib = ragLibSync() || await this.ragLib();
+        if (!lib) return { ok: false, code: "NO_LIB", reason: "lib/rag.js 没加载起来" };
+        const baseDir = this.ragDirAbs();
+        if (!baseDir) return { ok: false, code: "NO_DIR", reason: "读不到库根的 00-rag 目录（仅桌面端可用）" };
+        const fs = nodeRequire("fs"), path = nodeRequire("path");
+        if (!fs || !path) return { ok: false, code: "NO_FS", reason: "当前环境没有 Node fs/path" };
+        const modelDir = path.join(baseDir, "models", lib.MODEL_NAME || "bge-small-zh-v1.5");
+        const need = [
+            [path.join(modelDir, "vocab.txt"), "分词词表"],
+            [path.join(modelDir, "onnx", "model_quantized.onnx"), "ONNX 模型"],
+            [path.join(baseDir, "ort", "ort.wasm.min.js"), "ONNX 运行时"],
+            [path.join(baseDir, "ort", "ort-wasm-simd-threaded.mjs"), "ONNX 运行时"],
+            [path.join(baseDir, "ort", "ort-wasm-simd-threaded.wasm"), "ONNX 运行时"],
+        ];
+        for (const it of need) {
+            let has = false;
+            try { has = fs.existsSync(it[0]); } catch (e) { has = false; }
+            if (!has) return { ok: false, code: "NO_MODEL", reason: "缺少" + it[1] + "（" + it[0] + "）" };
         }
-        return await engine.search(q, this.settings.ragSettings || undefined, o);
+        const idxDir = path.join(baseDir, "index");
+        const idxNeed = [["manifest.json", "索引 manifest"], ["chunks.json", "索引 chunks"], ["vectors.f32", "索引 vectors"]];
+        for (const it of idxNeed) {
+            let has = false;
+            try { has = fs.existsSync(path.join(idxDir, it[0])); } catch (e) { has = false; }
+            if (!has) return { ok: false, code: "NO_INDEX", reason: "索引还没建立（缺 " + it[1] + "）" };
+        }
+        return { ok: true, code: "", reason: "" };
+    }
+
+    /* ---------- AI 问答（本地 Ollama，4.18.0） ----------
+     * 先由面板跑完本地 RAG 检索，把结果交过来：拼片段（buildAiContext）→ 拼提示词（buildAiMessages）
+     * → POST {baseUrl}/api/chat（非流式，think 默认关）。返回 { answer, thinking, model, ms, sources, truncated, stats }。 */
+
+    async aiAsk(question, ragRes, opts) {
+        const o = opts || {};
+        const cfg = normalizeAiSettings(o.settings || this.settings);
+        const plain = o.plain === true || !!(ragRes && ragRes.plain === true);
+        const useMeta = o.useMeta != null ? !!o.useMeta : cfg.useMeta;
+        let ctx;
+        let messages;
+        if (plain) {
+            /* RAG 关着 / 没就绪（4.19.0）：这次不查笔记，直接让模型凭知识作答 */
+            ctx = { notes: [], text: "", chars: 0, truncated: false };
+            messages = buildAiMessagesPlain(question, cfg);
+        } else {
+            const results = ragRes && Array.isArray(ragRes.results) ? ragRes.results : (Array.isArray(ragRes) ? ragRes : []);
+            /* 4.21.0 元数据总开关：关掉后不读 metadata.json——元数据块（kind:"meta"）从上下文剥掉，只喂正文 */
+            const ctxResults = useMeta ? results : stripMetaChunks(results);
+            ctx = o.context || buildAiContext(ctxResults, { maxNotes: cfg.contextNotes, maxChars: aiContextCharBudget(cfg) });
+            if (!ctx.notes.length) {
+                const err = new Error(useMeta
+                    ? "命中文章里没有可用的正文片段（可能只有元数据），AI 没有东西可以参考"
+                    : "命中文章里没有可用的正文片段（元数据读取已关闭，只剩元数据块的文章没有正文可喂）");
+                err.code = "NO_CONTEXT";
+                throw err;
+            }
+            messages = buildAiMessages(question, ctx, cfg);
+        }
+        const startedAt = Date.now();
+        /* 4.21.0 流式（开关默认关）：开了用 fetch 读 NDJSON 增量；没 fetch / fetch 连不上（CORS 等）就静默退回 requestUrl 非流式 */
+        let out = null;
+        if (cfg.stream) {
+            try {
+                out = await aiChatOllamaStream(cfg, messages, { timeoutMs: o.timeoutMs, onDelta: o.onDelta });
+            } catch (e) {
+                const code = e && e.code;
+                if (code === "NO_STREAM" || code === "NETWORK") out = null;
+                else throw e;
+            }
+        }
+        if (!out) out = await aiChatOllama(cfg, messages, { timeoutMs: o.timeoutMs });
+        if (!out.answer) {
+            if (out.thinking) {
+                throw new Error("模型把「回答上限」（" + cfg.maxTokens + " token）都花在思考上了，没给出正式回答；请关掉「深度思考」或把「回答上限」调大（例如 2000）");
+            }
+            throw new Error("模型返回了空回答（可能是回答上限太小或模型异常）");
+        }
+        return {
+            answer: out.answer,
+            thinking: out.thinking,
+            streamed: !!out.streamed,
+            model: cfg.model,
+            ms: Date.now() - startedAt,
+            plain,
+            sources: ctx.notes.map((x) => ({ n: x.n, rel: x.rel, name: x.name })),
+            truncated: ctx.truncated,
+            chars: ctx.chars,
+            stats: out.stats,
+        };
+    }
+
+    /* 设置页「测试连接」：GET {baseUrl}/api/tags（+ /api/version），返回 { ok, version, models, model, modelInstalled } 或 { ok:false, error, baseUrl } */
+    async aiTestConnection(opts) {
+        const cfg = normalizeAiSettings((opts && opts.settings) || this.settings);
+        const timeoutMs = Number(opts && opts.timeoutMs) || 8000;
+        try {
+            const r = await withTimeout(obsidianRequest({ url: cfg.baseUrl + "/api/tags", method: "GET", throw: false }), timeoutMs, "连接超时");
+            const data = readJsonBody(r);
+            if (Number(r && r.status) >= 400) throw new Error("HTTP " + r.status + " " + String((data && data.error) || "").trim());
+            const models = ((data && data.models) || []).map((m) => String((m && (m.name || m.model)) || "")).filter(Boolean);
+            let version = "";
+            try {
+                const vr = await withTimeout(obsidianRequest({ url: cfg.baseUrl + "/api/version", method: "GET", throw: false }), timeoutMs, "连接超时");
+                const vd = readJsonBody(vr);
+                version = String((vd && vd.version) || "");
+            } catch (e) { version = ""; }
+            const modelInstalled = models.some((m) => m === cfg.model || m === cfg.model + ":latest");
+            return { ok: true, version, models, model: cfg.model, modelInstalled, baseUrl: cfg.baseUrl };
+        } catch (e) {
+            return { ok: false, error: String((e && e.message) || e), baseUrl: cfg.baseUrl };
+        }
+    }
+
+    /* AI 连通性（4.19.0 面板顶栏的指示灯）：GET /api/tags 短超时（默认 2.5 秒）。
+     * 连通 + 配置的模型已装才算正常；返回 { ok, code, reason, baseUrl, models? }。 */
+    async aiHealth(opts) {
+        const cfg = normalizeAiSettings((opts && opts.settings) || this.settings);
+        const timeoutMs = Number(opts && opts.timeoutMs) || 2500;
+        try {
+            const r = await withTimeout(obsidianRequest({ url: cfg.baseUrl + "/api/tags", method: "GET", throw: false }), timeoutMs, "连接超时");
+            const data = readJsonBody(r);
+            if (Number(r && r.status) >= 400) throw new Error("HTTP " + r.status);
+            const models = ((data && data.models) || []).map((m) => String((m && (m.name || m.model)) || "")).filter(Boolean);
+            const installed = models.some((m) => m === cfg.model || m === cfg.model + ":latest");
+            if (!installed) {
+                return { ok: false, code: "NO_MODEL", reason: "Ollama 在跑，但没装模型「" + cfg.model + "」", baseUrl: cfg.baseUrl, models };
+            }
+            return { ok: true, code: "", reason: "", baseUrl: cfg.baseUrl, model: cfg.model, models };
+        } catch (e) {
+            return { ok: false, code: "UNREACHABLE", reason: "连不上 Ollama（" + cfg.baseUrl + "）：" + String((e && e.message) || e), baseUrl: cfg.baseUrl };
+        }
     }
 
     /* 命令面板：重建/更新 RAG 索引（带进度 Notice） */
@@ -6993,6 +9409,20 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         const modal = new FormatReportModal(this.app, report);
         this.lastFormatModal = modal;
         modal.open();
+        /* 孤儿附件要读全部白名单 md 正文，异步扫；扫完回填到已经打开的弹窗里 */
+        const fallback = { byNote: new Map(), unowned: [], count: 0, orphans: [] };
+        const finish = (cache) => {
+            try {
+                const or = this.buildOrphanReport(cache || fallback);
+                report.orphan = or;
+                if (this.lastFormatModal === modal) modal.setOrphans(or);
+            } catch (e) { }
+        };
+        try {
+            const p = this.scanOrphans();
+            if (p && typeof p.then === "function") p.then(finish, () => finish(fallback));
+            else finish(p);
+        } catch (e) { finish(fallback); }
         return report;
     }
 
@@ -7016,7 +9446,29 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             totals.unknown += unknown;
             rows.push({ item, issues: f });
         }
-        return { rows, totals, bad, scanned: this.index.items.length };
+        const orphan = this.orphanCache
+            ? this.buildOrphanReport(this.orphanCache)
+            : { status: "pending", rows: [], unowned: [], count: 0, notes: 0 };
+        return { rows, totals, bad, scanned: this.index.items.length, orphan };
+    }
+
+    /* 把扫描缓存整理成报告里的「孤儿附件」段（按笔记归类） */
+    buildOrphanReport(cache) {
+        const rows = [];
+        const byNote = (cache && cache.byNote) || new Map();
+        try { this.index.ensure(); } catch (e) { }
+        for (const item of (this.index && this.index.items) || []) {
+            const files = byNote.get(item.path);
+            if (files && files.length) rows.push({ item, files });
+        }
+        const unowned = (cache && cache.unowned) ? cache.unowned.slice() : [];
+        return {
+            status: "done",
+            rows, unowned,
+            count: Number(cache && cache.count) || 0,
+            notes: rows.length,
+            scannedAt: (cache && cache.scannedAt) || Date.now(),
+        };
     }
 
     /* ==================== Token 统计（原 char-count-updater 并入） ==================== */
@@ -7031,9 +9483,109 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         };
     }
 
+    /* RAG 索引只吃两样：白名单内 md 正文 / 它的 files/metadata.json。
+     * 库里别处变动（库外目录、别的插件写文件）不该把 RAG 标脏。 */
+    isRagRelevant(x) {
+        const p = typeof x === "string" ? x : ((x && x.path) || "");
+        if (!p) return false;
+        const wl = this.settings && this.settings.whitelist;
+        if (/\.md$/i.test(p)) return pathInWhitelist(p, wl);
+        if (p.slice(-(META_DIR.length + META_FILE.length + 2)) === "/" + META_DIR + "/" + META_FILE) return pathInWhitelist(p, wl);
+        return false;
+    }
+
+    /* 启动时粗查一次：有索引的话，manifest 比白名单里最新的 md 还旧 = 离线改过文章；
+     * 只把 _ragDirty 置真（亮提示），绝不自动重建。 */
+    async checkRagStaleOnStartup() {
+        try {
+            const vault = this.app && this.app.vault;
+            const adapter = vault && vault.adapter;
+            if (!adapter || typeof adapter.stat !== "function") return false;
+            const sub = String(this.settings.ragBaseDir || "00-rag").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") || "00-rag";
+            const st = await adapter.stat(sub + "/index/manifest.json");
+            if (!st || !st.mtime) return false;
+            const files = (typeof vault.getMarkdownFiles === "function" ? vault.getMarkdownFiles() : []).filter((f) => this.isManaged(f));
+            for (const f of files) {
+                if (f && f.stat && Number(f.stat.mtime) > Number(st.mtime)) { this._ragDirty = true; return true; }
+            }
+        } catch (e) { }
+        return false;
+    }
+
     /* 只管白名单里的 md —— 和索引 / 面板是同一个范围，不会去动自治系统外面的文件 */
     isManaged(file) {
         return !!(file && file.extension === "md" && pathInWhitelist(file.path, this.settings.whitelist));
+    }
+
+    /* ---------- 孤儿附件扫描（4.17.0） ---------- */
+
+    invalidateOrphans() {
+        this.orphanCache = null;
+    }
+
+    orphansFor(item) {
+        const c = this.orphanCache;
+        if (!c || !item) return null;
+        const list = c.byNote && c.byNote.get(item.path);
+        return list && list.length ? list : null;
+    }
+
+    /* 扫描白名单内的孤儿附件（结果缓存到 this.orphanCache；同一时间只跑一份）。
+     * 读白名单内全部 md 正文收集引用名，再比对白名单内 files/ 下的文件；
+     * 孤儿按文章目录挂到 byNote（item.path -> [文件]），目录里没有笔记的进 unowned。 */
+    async scanOrphans(force) {
+        if (!force && this.orphanCache) return this.orphanCache;
+        if (this._orphanPromise) return this._orphanPromise;
+        const vault = this.app && this.app.vault;
+        const roots = normalizeWhitelist(this.settings && this.settings.whitelist);
+        const job = (async () => {
+            const mdFiles = (vault && typeof vault.getMarkdownFiles === "function" ? vault.getMarkdownFiles() : [])
+                .filter((f) => f && f.path && /\.md$/i.test(f.path) && pathInWhitelist(f.path, roots));
+            const texts = await Promise.all(mdFiles.map(async (f) => {
+                try {
+                    if (typeof vault.cachedRead === "function") return await vault.cachedRead(f);
+                    if (typeof vault.read === "function") return await vault.read(f);
+                    if (vault.adapter && typeof vault.adapter.read === "function") return await vault.adapter.read(f.path);
+                } catch (e) { }
+                return "";
+            }));
+            const all = vault && typeof vault.getFiles === "function" ? vault.getFiles() : [];
+            const res = scanOrphansFromData(all, texts, roots);
+            try { this.index.ensure(); } catch (e) { }
+            const items = (this.index && this.index.items) || [];
+            const dirNotes = new Map();
+            for (const it of items) {
+                if (!it || !it.dirRel) continue;
+                if (!dirNotes.has(it.dirRel)) dirNotes.set(it.dirRel, []);
+                dirNotes.get(it.dirRel).push(it);
+            }
+            const byNote = new Map();
+            const unowned = [];
+            for (const [dir, list] of res.byDir) {
+                const notes = dirNotes.get(dir);
+                if (!notes || !notes.length) { unowned.push.apply(unowned, list); continue; }
+                for (const it of notes) byNote.set(it.path, list);
+            }
+            return {
+                byDir: res.byDir, byNote, orphans: res.orphans, unowned,
+                total: res.total, count: res.orphans.length, scannedAt: Date.now(),
+            };
+        })();
+        this._orphanPromise = job;
+        try {
+            const cache = await job;
+            this.orphanCache = cache;
+            return cache;
+        } catch (e) {
+            const empty = {
+                byDir: new Map(), byNote: new Map(), orphans: [], unowned: [],
+                total: 0, count: 0, scannedAt: Date.now(), error: String((e && e.message) || e),
+            };
+            this.orphanCache = empty;
+            return empty;
+        } finally {
+            if (this._orphanPromise === job) this._orphanPromise = null;
+        }
     }
 
     markSelfWrite(path) {
@@ -7064,10 +9616,10 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         const vault = this.app.vault;
         try {
             if (typeof vault.cachedRead === "function") return await vault.cachedRead(file);
-            return await vault.read(file);
-        } catch (e) {
-            return "";
-        }
+            if (typeof vault.read === "function") return await vault.read(file);
+            if (vault.adapter && typeof vault.adapter.read === "function") return await vault.adapter.read(file.path);
+        } catch (e) { }
+        return "";
     }
 
     /* 重算一篇：值没变就不写。token_count 现在在 files/metadata.json：
@@ -7114,8 +9666,86 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         return { scanned: files.length, changed };
     }
 
+    /* 库根绝对路径（GitHub 备份用；与 ragDirAbs 同一口径）；拿不到（移动端 / 测试替身）返回 "" */
+    vaultBaseAbs() {
+        let root = "";
+        try {
+            const adapter = this.app && this.app.vault && this.app.vault.adapter;
+            if (adapter) {
+                if (typeof adapter.getBasePath === "function") root = adapter.getBasePath();
+                else if (typeof adapter.basePath === "string") root = adapter.basePath;
+            }
+        } catch (e) { root = ""; }
+        return String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    }
+
+    /* ---------------- GitHub 备份（4.23.0） ----------------
+     * 手动触发（设置页按钮 / 命令面板）：扫大文件 → 有则弹确认框 → 调本机 git init/config/add/commit/push --force。
+     * 每次强制推送覆盖远端 main；备份完把时间与结果写进 settings（data.json），设置页状态行同步更新。 */
+    async gitBackupNow(opts) {
+        const o = opts || {};
+        if (this._gitBackupBusy) { new obsidian_1.Notice("正在备份到 GitHub，请稍等…"); return null; }
+        const base = this.vaultBaseAbs();
+        const paths = gitBackupPaths(base, this.settings && this.settings.whitelist);
+        if (!base || !paths) {
+            new obsidian_1.Notice("拿不到库的绝对路径（只有桌面端能备份到 GitHub）");
+            return null;
+        }
+        const fs = nodeRequire("fs");
+        if (!fs || !fs.existsSync(paths.workTree)) {
+            new obsidian_1.Notice("找不到白名单目录：" + paths.workTree);
+            return null;
+        }
+        const bigMb = Number(this.settings && this.settings.gitBackupBigFileMB) || GIT_BACKUP_BIG_MB;
+        const big = scanBigFiles(paths.workTree, bigMb * 1024 * 1024);
+        if (big.length && !o.skipConfirm) {
+            return await new Promise((resolve) => {
+                const modal = new GitBackupConfirmModal(this.app, big, bigMb,
+                    () => { this._doGitBackup(paths, big).then(resolve); },
+                    () => resolve(null));
+                this.lastGitBackupModal = modal;   // 测试 / 调试直接拿它点按钮
+                modal.open();
+            });
+        }
+        return this._doGitBackup(paths, big);
+    }
+
+    async _doGitBackup(paths, big) {
+        if (this._gitBackupBusy) return null;
+        this._gitBackupBusy = true;
+        const notice = new obsidian_1.Notice("正在备份到 GitHub…");
+        try {
+            const gitBin = await findGitBinary();
+            if (!gitBin) return await this._finishGitBackup(false, "没找到本机 git（装 Git for Windows 或把 git 加进 PATH）", null);
+            const repo = String((this.settings && this.settings.gitBackupRepo) || GIT_BACKUP_DEFAULT_REPO).trim();
+            const res = await gitBackupRun({ workTree: paths.workTree, gitDir: paths.gitDir, repo, gitBin });
+            return await this._finishGitBackup(!!res.ok, res.message, res);
+        } catch (e) {
+            return await this._finishGitBackup(false, String((e && e.message) || e), null);
+        } finally {
+            this._gitBackupBusy = false;
+            try { if (notice && typeof notice.hide === "function") notice.hide(); } catch (e) { }
+        }
+    }
+
+    async _finishGitBackup(ok, message, res) {
+        if (this.settings) {
+            this.settings.gitBackupLastAt = Date.now();
+            this.settings.gitBackupLastOk = !!ok;
+            this.settings.gitBackupLastMsg = String(message || "").slice(0, 300);
+            try { await this.saveSettings(); } catch (e) { }
+            try {
+                const el = this._gitBackupStatusEl;
+                if (el && el.isConnected !== false && typeof el.setText === "function") el.setText(gitBackupStatusText(this.settings));
+            } catch (e) { }
+        }
+        new obsidian_1.Notice(ok ? ("GitHub 备份完成：" + message) : ("GitHub 备份失败：" + message));
+        return res || { ok: !!ok, message };
+    }
+
     async loadSettings() {
-        const loaded = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        const raw = (await this.loadData()) || {};
+        const loaded = Object.assign({}, DEFAULT_SETTINGS, raw);
         /* 旧版只有一个「搜索范围」rootFolder，现在换成白名单数组。
          * 迁移一次：老值非空就当成唯一白名单项；老值是死的 my_blog/00_docs 就丢掉用默认。 */
         if (!Array.isArray(loaded.whitelist) || !loaded.whitelist.length) {
@@ -7128,8 +9758,22 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         /* RAG：目录名给个默认；ragSettings 只在「RAG 设置」里改过后才是对象，其余情况走默认值 */
         if (!loaded.ragBaseDir || typeof loaded.ragBaseDir !== "string") loaded.ragBaseDir = "00-rag";
         if (!loaded.ragSettings || typeof loaded.ragSettings !== "object") loaded.ragSettings = null;
+        if (typeof loaded.ragEnabled !== "boolean") loaded.ragEnabled = true;
         if (typeof loaded.aiEnabled !== "boolean") loaded.aiEnabled = false;
         if (typeof loaded.aiPanelOpen !== "boolean") loaded.aiPanelOpen = false;
+        /* AI 问答（本地 Ollama）：越界 / 空值统一归一到合法值，data.json 里不留脏数据 */
+        const aiCfg = normalizeAiSettings(loaded);
+        loaded.aiBaseUrl = aiCfg.baseUrl;
+        loaded.aiModel = aiCfg.model;
+        loaded.aiThink = aiCfg.think;
+        loaded.aiNumCtx = aiCfg.numCtx;
+        loaded.aiMaxTokens = aiCfg.maxTokens;
+        loaded.aiContextNotes = aiCfg.contextNotes;
+        loaded.aiContextChars = aiCfg.contextChars;
+        loaded.aiPromptRag = aiCfg.promptRag;
+        loaded.aiPromptPlain = aiCfg.promptPlain;
+        loaded.aiStream = aiCfg.stream;
+        loaded.aiUseMeta = aiCfg.useMeta;
         this.settings = loaded;
     }
 
@@ -7142,10 +9786,12 @@ module.exports = FilesDiyPlugin;
 /* 供离线测试与预览脚本复用（Obsidian 只用上面的类，不看这些） */
 module.exports.FinderPanel = FinderPanel;
 module.exports.RagPanel = RagPanel;
+module.exports.fmtDuration = fmtDuration;
 module.exports.RAG_VIEW_TYPE = RAG_VIEW_TYPE;
 module.exports.FilesDiyAiView = FilesDiyAiView;
 module.exports.FilesDiyIndex = FilesDiyIndex;
 module.exports.openNoteFile = openNoteFile;
+module.exports.openNoteInMainArea = openNoteInMainArea;
 module.exports.normalizeFreshness = normalizeFreshness;
 module.exports.normalizeStatus = normalizeStatus;
 module.exports.normalizeVisibility = normalizeVisibility;
@@ -7159,6 +9805,31 @@ module.exports.RagSettingsModal = RagSettingsModal;
 module.exports.RAG_FIELD_LABELS = RAG_FIELD_LABELS;
 module.exports.ensureRagLib = ensureRagLib;
 module.exports.ragLibSync = ragLibSync;
+module.exports.AI_DEFAULTS = AI_DEFAULTS;
+module.exports.AI_PROMPT_RAG_DEFAULT = AI_PROMPT_RAG_DEFAULT;
+module.exports.AI_PROMPT_PLAIN_DEFAULT = AI_PROMPT_PLAIN_DEFAULT;
+module.exports.FilesDiySettingTab = FilesDiySettingTab;
+/* GitHub 备份（4.23.0） */
+module.exports.GIT_BACKUP_DEFAULT_REPO = GIT_BACKUP_DEFAULT_REPO;
+module.exports.GIT_BACKUP_GITDIR_NAME = GIT_BACKUP_GITDIR_NAME;
+module.exports.gitBackupPaths = gitBackupPaths;
+module.exports.scanBigFiles = scanBigFiles;
+module.exports.gitExec = gitExec;
+module.exports.findGitBinary = findGitBinary;
+module.exports.gitBackupRun = gitBackupRun;
+module.exports.gitBackupStatusText = gitBackupStatusText;
+module.exports.GitBackupConfirmModal = GitBackupConfirmModal;
+module.exports.normalizeAiSettings = normalizeAiSettings;
+module.exports.aiContextCharBudget = aiContextCharBudget;
+module.exports.buildAiContext = buildAiContext;
+module.exports.buildAiMessages = buildAiMessages;
+module.exports.buildAiMessagesPlain = buildAiMessagesPlain;
+module.exports.createOllamaStreamParser = createOllamaStreamParser;
+module.exports.stripMetaChunks = stripMetaChunks;
+module.exports.aiChatOllamaStream = aiChatOllamaStream;
+module.exports.parseOllamaChat = parseOllamaChat;
+module.exports.stripThinkTags = stripThinkTags;
+module.exports.aiChatOllama = aiChatOllama;
 module.exports.PRESETS = PRESETS;
 module.exports.PRESET_GROUPS = PRESET_GROUPS;
 module.exports.RECENT_MAX = RECENT_MAX;
@@ -7182,11 +9853,17 @@ module.exports.unknownKeys = unknownKeys;
 module.exports.KNOWN_EXTRA_KEYS = KNOWN_EXTRA_KEYS;
 module.exports.editDistance = editDistance;
 module.exports.hasFormatProblem = hasFormatProblem;
+/* 孤儿附件（4.17.0） */
+module.exports.collectAttachmentRefsInto = collectAttachmentRefsInto;
+module.exports.attachmentRefsFromTexts = attachmentRefsFromTexts;
+module.exports.scanOrphansFromData = scanOrphansFromData;
+module.exports.fmtFileSize = fmtFileSize;
 /* 名字格式校验（md 文件名 + 目录名） */
 module.exports.nameIssues = nameIssues;
 module.exports.pathNameIssues = pathNameIssues;
 module.exports.NAME_MAX_LEN = NAME_MAX_LEN;
 module.exports.DeleteConfirmModal = DeleteConfirmModal;
+module.exports.RenameNoteModal = RenameNoteModal;
 module.exports.FormatReportModal = FormatReportModal;
 /* AI 建议目录（纯离线：拼文本 + 解析路径） */
 module.exports.dirTreeInfo = dirTreeInfo;

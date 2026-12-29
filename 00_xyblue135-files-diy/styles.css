@@ -471,6 +471,15 @@
     box-shadow: inset 2px 0 0 var(--interactive-accent);
 }
 
+/* 面包屑定位（4.12.0）：目标行闪一下，1.4s 后自动褪回正常/选中底色 */
+@keyframes qf-locate-flash {
+    0%, 55% { background: var(--text-highlight-bg, rgba(255, 208, 0, 0.28)); }
+    100% { background: transparent; }
+}
+.qf-panel .qf-row.is-located {
+    animation: qf-locate-flash 1.4s ease-out 1;
+}
+
 .qf-panel .qf-wname {
     flex: 1 1 auto;
     min-width: 0;
@@ -890,6 +899,55 @@
     margin-top: 16px;
 }
 
+/* ---------------- 改名弹窗（修改文章及其文件夹名字，4.11.0） ---------------- */
+
+.qf-rename h3 {
+    margin: 0 0 10px;
+}
+
+.qf-rename .qf-rename-path {
+    margin: 0 0 8px;
+}
+
+.qf-rename .qf-rename-path code {
+    display: inline-block;
+    max-width: 100%;
+    padding: 4px 8px;
+    border-radius: 0;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-size: 0.85em;
+    word-break: break-all;
+}
+
+.qf-rename .qf-rename-hint {
+    margin: 0 0 10px;
+    color: var(--text-muted);
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.qf-rename .qf-rename-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border-radius: 0;
+}
+
+.qf-rename .qf-rename-err {
+    min-height: 1.4em;
+    margin-top: 6px;
+    color: var(--text-error);
+    font-size: 0.88em;
+}
+
+.qf-rename .qf-rename-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+}
+
 /* ---------------- 格式校验报告 ---------------- */
 
 .qf-report .qf-report-sum {
@@ -942,6 +1000,26 @@
     color: var(--text-muted);
 }
 
+/* 孤儿附件段（4.17.0）：和 14 键问题分开列，用警告色标签区分 */
+.qf-report .qf-report-h4 {
+    margin: 16px 0 4px;
+    font-size: 0.95em;
+}
+.qf-report .qf-report-orphan-desc {
+    margin: 0 0 6px;
+    font-size: 0.85em;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+.qf-report .qf-report-line.is-orphan .qf-report-tag {
+    color: var(--text-warning, #b8860b);
+}
+.qf-report .qf-report-orphan-list .qf-report-path {
+    color: var(--text-muted);
+    font-size: 0.86em;
+    word-break: break-all;
+}
+
 .qf-report .qf-report-btns {
     display: flex;
     justify-content: flex-end;
@@ -950,12 +1028,10 @@
 }
 
 /* ---------------- 「让 AI 建议目录」弹窗 ----------------
- * 插件不联网：左边是把「目录结构 + 提示词」拼好的可复制文本，
- * 右下角是「把 AI 的回答粘回来」的解析区。深浅主题都用 Obsidian 变量，不写死颜色。 */
+ * 插件不联网：上下单列四步——① 粘正文 → ② 起名字 → ③ 复制提示词+目录结构+正文 → ④ 粘回 AI 的路径。
+ * 底部吸底一行是目标目录 + 落盘按钮。深浅主题都用 Obsidian 变量，不写死颜色。 */
 .qf-ai-modal {
-    /* 左右两栏：左栏「和 AI 通信」、右栏「这篇笔记本身」。
-     * 720px 分两栏会挤成一团，所以放到 1000px；窄屏靠下面的 media query 塌成单列。 */
-    width: min(1000px, 94vw);
+    width: min(780px, 94vw);
 }
 
 /* 兜底：窗口再矮也不能把「新建笔记」按钮挤出可视区，内容区自己滚 */
@@ -968,8 +1044,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    margin: 8px 0 6px;
+    margin: 0;
     font-size: 0.85em;
+    font-weight: 400;
     color: var(--text-muted);
 }
 
@@ -988,6 +1065,12 @@
     accent-color: var(--interactive-accent);
 }
 
+/* 第 3 步的勾选框紧挨在复制按钮右边（同一行），不再是按钮上方单独一行 */
+.qf-ai .qf-ai-opt-inline {
+    margin: 0;
+    min-width: 0;
+}
+
 .qf-ai .qf-ai-stat {
     margin-bottom: 4px;
     font-size: 0.78em;
@@ -995,18 +1078,13 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* 只读预览框：四步上下排、不用再留大片高度，压到 80~140px（可手动拉高） */
 .qf-ai .qf-ai-text {
     display: block;
     width: 100%;
-    /* 视口矮时必须缩：固定 340px + 下面的回填区，在 700px 高的窗口里会把
-     * 「在这个目录新建笔记」挤出模态，用户得滚动才点得到。 */
-    /* 高度随视口收缩：矮窗口（900×700）里再加上「文章 / 笔记名」两行后，
-     * 底部按钮会被挤出模态，所以下限压到 110px，并给内容区兜一个滚动。 */
-    /* 三步都排进去以后，预览框再高就会把第 2 / 3 步整体推到视口外，
-     * 只留「大片只读文本 + 看不见的按钮」——这正是之前「不跟手」的观感来源。 */
-    height: clamp(140px, 26vh, 300px);
+    height: clamp(80px, 12vh, 140px);
     box-sizing: border-box;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 0;
     background: var(--background-secondary);
@@ -1021,7 +1099,7 @@
 .qf-ai .qf-ai-answer {
     display: block;
     width: 100%;
-    height: clamp(52px, 8vh, 88px);
+    height: clamp(48px, 7vh, 76px);
     box-sizing: border-box;
     padding: 6px 8px;
     border: 1px solid var(--background-modifier-border);
@@ -1045,9 +1123,8 @@
 .qf-ai .qf-ai-result.is-ok { color: var(--text-success, #2e7d32); }
 .qf-ai .qf-ai-result.is-new { color: var(--text-warning, #b8860b); }
 
-/* 正文（第一优先级）：直接粘 md，比先去磁盘翻文件快得多。
- * 头一行 = 标题 + 提示 + 字数 + 两个小按钮；「从文件选」降级成其中一个按钮。
- * 框本身压矮一点 —— 下面还有一块只读预览，两步要能同屏看到。 */
+/* 第 1 步正文：直接粘 md（主用法），或把 .md 拖进来临时读取（读完即销毁）。
+ * 头一行 = 提示 + 字数 + 「临时上传 / 清空」；框压矮一点，下面还有三步要同屏看到。 */
 .qf-ai .qf-ai-body-head {
     display: flex;
     align-items: center;
@@ -1088,9 +1165,9 @@
 .qf-ai .qf-ai-body {
     display: block;
     width: 100%;
-    height: clamp(150px, 30vh, 340px);
+    height: clamp(80px, 12vh, 150px);
     box-sizing: border-box;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 0;
     background: var(--background-primary);
@@ -1101,16 +1178,23 @@
     resize: vertical;
 }
 
+/* 拖文件悬停在正文框上：虚线描边提示「松手就临时读进来」 */
+.qf-ai .qf-ai-body.is-dragover {
+    border-color: var(--interactive-accent);
+    outline: 1px dashed var(--interactive-accent);
+    outline-offset: -3px;
+    background: var(--background-modifier-hover);
+}
+
 .qf-ai .qf-ai-file-input {
     display: none;
 }
 
-/* 笔记名：最后一步就在弹窗里写完，按回车即落盘 */
+/* 第 2 步笔记名：粘正文会自动取 H1 填进来，按回车即落盘 */
 .qf-ai .qf-ai-name {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 10px;
 }
 
 .qf-ai .qf-ai-name-lab {
@@ -1139,69 +1223,10 @@
     margin-top: 10px;
 }
 
-/* ---------- 左右两栏，四步（1 复制 / 2 粘回 ｜ 3 名字 / 4 正文） ----------
- * 左栏 = 和 AI 打交道，右栏 = 这篇笔记本身。中间一条竖线分开。
- * DOM 顺序是 1→2→3→4，窄屏塌成单列时顺序不会错乱。 */
-.qf-ai .qf-ai-cols {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0 20px;
-    align-items: stretch;
-}
-
-.qf-ai .qf-ai-col {
-    min-width: 0;
-}
-
-.qf-ai .qf-ai-col-right {
-    display: flex;
-    flex-direction: column;
-    padding-left: 20px;
-    border-left: 1px solid var(--background-modifier-border);
-}
-
-/* 右栏最后一步（4 正文）吃掉剩余高度：两栏等高、正文框底边贴着左栏底部，
- * 不然右栏底下会空一大块，看着像「少了一步」。 */
-.qf-ai .qf-ai-col-right > .qf-ai-step:last-child {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-}
-
-.qf-ai .qf-ai-col-right > .qf-ai-step:last-child .qf-ai-body {
-    flex: 1 1 auto;
-    height: auto;
-    min-height: 150px;
-}
-
-/* 每栏第一个步骤不画上边框（那条线是对外的分隔，不是步骤之间） */
-.qf-ai .qf-ai-col > .qf-ai-step:first-child {
-    border-top: none;
-}
-
-/* 窄窗口（< 820px）塌成单列：撤掉竖线，右栏开头补一条横线 */
-@media (max-width: 820px) {
-    .qf-ai .qf-ai-cols {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 0;
-    }
-
-    .qf-ai .qf-ai-col-right {
-        padding-left: 0;
-        border-left: none;
-    }
-
-    .qf-ai .qf-ai-col-right > .qf-ai-step:first-child {
-        border-top: 1px solid var(--background-modifier-border);
-    }
-}
-
-/* ---------- 步骤分区（1 复制 → 2 粘回 ｜ 3 名字 → 4 正文） ----------
- * 每步一个标题行（序号 + 名字），步骤之间一条细线。
- * 之前所有控件平铺在一起，打开弹窗第一眼是一片只读文本，
- * 该点哪、往下还有没有按钮，全靠滚动碰运气。 */
+/* ---------- 上下单列四步（1 正文 → 2 名字 → 3 复制提示词 → 4 粘回路径） ----------
+ * 每步一个标题行（序号 + 名字），步骤之间一条细线；不再左右分栏。 */
 .qf-ai .qf-ai-step {
-    padding: 10px 0 2px;
+    padding: 9px 0 2px;
 }
 
 .qf-ai .qf-ai-step + .qf-ai-step {
@@ -1234,19 +1259,20 @@
     color: var(--text-normal);
 }
 
-.qf-ai .qf-ai-step-btns {
-    display: flex;
-    gap: 6px;
-    margin-left: auto;
-}
-
-/* 复制条：贴着附件下面、左对齐（它属于「准备材料」，不是页面级动作） */
+/* 第 3 步复制条：左对齐（它属于「准备材料」），按钮右边紧跟「带上已有文章名」勾选框 */
 .qf-ai .qf-ai-btns-copy {
+    align-items: center;
     justify-content: flex-start;
-    margin-top: 8px;
+    gap: 10px;
+    margin-top: 2px;
+    margin-bottom: 6px;
 }
 
-/* 第 2 步底部：解析结果占满，右边一个「复制目录路径」 */
+.qf-ai .qf-ai-btns-copy .qf-ai-opt {
+    margin: 0;
+}
+
+/* 第 4 步底部：解析结果占满，右边一个「复制目录路径」 */
 .qf-ai .qf-ai-answer-foot {
     display: flex;
     align-items: center;
@@ -1262,13 +1288,13 @@
     margin-top: 4px;
 }
 
-/* 第 3 步吸底：预览区再长，「起名 + 新建」也始终在视口底部 */
+/* 吸底：预览区再长，目标目录摘要 +「新建笔记」也始终在视口底部 */
 .qf-ai .qf-ai-foot {
     position: sticky;
     bottom: 0;
     z-index: 2;
-    margin-top: 10px;
-    padding: 10px 0 2px;
+    margin-top: 8px;
+    padding: 9px 0 2px;
     border-top: 1px solid var(--background-modifier-border);
     background: var(--background-primary);
 }
@@ -1569,9 +1595,29 @@
    面板全是直角，不给圆角。
    ========================================================================== */
 
+/* 顶栏三行（4.19.0）：搜索框独占一行；下面两行分别是 RAG 操作行（RAG 开关 / 重建RAG / 齿轮）和 AI 开关行。
+ * 开关的颜色语义：边框绿 = 服务连通、边框红 = 服务不通（灰 = 还在检测）；开启且连通才实心绿。
+ * 红框状态点它只会重新检测、开不起来，所以永远没有「红色实心」。 */
 .qf-panel .qf-ragbar {
-    padding-bottom: 4px;
+    --qf-ok: #2f9e57;
+    --qf-bad: #d64545;
+    display: block;
+    padding-bottom: 6px;
     border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.qf-panel .qf-ragbar .qf-rag-input {
+    display: block;
+    flex: 0 0 auto;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.qf-panel .qf-ragbar-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
 }
 
 .qf-panel .qf-rag-btn {
@@ -1598,10 +1644,43 @@
     color: var(--text-normal);
 }
 
+/* 连通正常（空心绿边框） */
+.qf-panel .qf-rag-btn.is-ok {
+    border-color: var(--qf-ok);
+    color: var(--qf-ok);
+}
+
+/* 开启且连通：实心绿 */
 .qf-panel .qf-rag-btn.is-on {
-    border-color: var(--interactive-accent);
-    background: var(--interactive-accent);
-    color: var(--text-on-accent);
+    border-color: var(--qf-ok);
+    background: var(--qf-ok);
+    color: #fff;
+}
+
+/* 服务不通：红边框、永远不填充（放最后，覆盖 is-on / hover） */
+.qf-panel .qf-rag-btn.is-bad,
+.qf-panel .qf-rag-btn.is-bad:hover {
+    border-color: var(--qf-bad);
+    background: transparent;
+    color: var(--qf-bad);
+}
+
+/* 「重建RAG」：4.19.0 起不再用紫色（accent）边框；有改动只改悬停文案、正在重建只压暗 */
+.qf-panel .qf-rag-btn.qf-rag-rebuild-btn.is-dirty {
+    border-color: var(--background-modifier-border);
+    color: var(--text-muted);
+}
+
+.qf-panel .qf-rag-btn.qf-rag-rebuild-btn.is-busy {
+    opacity: 0.7;
+}
+
+/* 4.21.0：AI 行右侧的辅助开关（流式 / 元数据）—— 同款边框，窄一点；开=实心绿（.is-on） */
+.qf-panel .qf-rag-btn.qf-ai-aux-btn {
+    min-width: 30px;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 10px;
 }
 
 .qf-panel .qf-rag-set-btn {
@@ -1682,6 +1761,14 @@
     line-height: 1.6;
 }
 
+/* 4.22.0：耗时行（RAG 流程 / AI 主流程两段，不算总时间） */
+.qf-body .qf-rag-timing {
+    padding: 2px 0 4px;
+    color: var(--text-faint);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
 .qf-body .qf-rag-error {
     padding: 8px 0;
     color: var(--text-normal);
@@ -1712,6 +1799,17 @@
     font-size: 12px;
 }
 
+.qf-body .qf-rag-built {
+    margin: 6px 0 4px;
+    padding: 6px 8px;
+    border-left: 2px solid var(--interactive-accent);
+    background: var(--background-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-normal);
+}
+
+
 .qf-body .qf-rag-card {
     margin-bottom: 8px;
     padding: 8px 9px;
@@ -1733,31 +1831,183 @@
     word-break: break-word;
 }
 
-.qf-body .qf-rag-path {
-    margin: 2px 0 4px;
+.qf-body .qf-rag-summary {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-muted);
+    word-break: break-word;
+    white-space: pre-wrap;
+}
+
+/* AI 问答（本地 Ollama，4.18.0）：命中卡片上方的回答块 */
+.qf-body .qf-ai-answer {
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--background-modifier-border);
+    border-left: 2px solid var(--interactive-accent);
+    border-radius: 0;
+    background: var(--background-primary);
+}
+.qf-body .qf-ai-answer.is-loading {
+    border-left-color: var(--text-muted);
+}
+.qf-body .qf-ai-answer.is-error {
+    border-left-color: var(--text-error);
+}
+.qf-body .qf-ai-answer-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+.qf-body .qf-ai-answer-tag {
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border-radius: 0;
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
     font-size: 11px;
-    color: var(--text-faint);
-    word-break: break-all;
+    line-height: 16px;
+    letter-spacing: 0.02em;
 }
-
-.qf-body .qf-rag-chunk {
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px dashed var(--background-modifier-border);
-}
-
-.qf-body .qf-rag-chunk-head {
-    margin-bottom: 2px;
+.qf-body .qf-ai-answer-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 11px;
     color: var(--text-muted);
 }
-
-.qf-body .qf-rag-chunk-text {
-    font-size: 12px;
-    line-height: 1.55;
+.qf-body .qf-ai-answer-copy {
+    flex: 0 0 auto;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-secondary);
     color: var(--text-normal);
-    white-space: pre-wrap;
+    font-size: 11px;
+    line-height: 20px;
+    box-shadow: none;
+    cursor: pointer;
+}
+.qf-body .qf-ai-answer-copy:hover {
+    background: var(--background-modifier-hover);
+}
+.qf-body .qf-ai-answer-regen {
+    margin-left: 4px;
+}
+/* 4.20.0：模型思考过程折叠（qwen3 的 reasoning，默认收起） */
+.qf-body .qf-ai-answer-think {
+    margin: 6px 0 2px;
+    padding: 4px 8px;
+    border: 1px dashed var(--background-modifier-border);
+    border-radius: 0;
+    background: var(--background-secondary);
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.qf-body .qf-ai-answer-think > summary {
+    cursor: pointer;
+    user-select: none;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+.qf-body .qf-ai-answer-think-body {
+    margin-top: 4px;
+    max-height: 180px;
+    overflow-y: auto;
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--text-faint, var(--text-muted));
     word-break: break-word;
+    white-space: pre-wrap;
+}
+.qf-body .qf-ai-answer-body {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--text-normal);
+    word-break: break-word;
+}
+/* 4.21.0 流式：loading 态下先画已到的文字（底部虚线表示还没完） */
+.qf-body .qf-ai-answer-streaming {
+    margin: 4px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px dashed var(--background-modifier-border);
+}
+.qf-body .qf-ai-answer-body > :first-child {
+    margin-top: 0;
+}
+.qf-body .qf-ai-answer-body > :last-child {
+    margin-bottom: 0;
+}
+.qf-body .qf-ai-answer-body p {
+    margin: 0 0 6px;
+}
+.qf-body .qf-ai-answer-body ul,
+.qf-body .qf-ai-answer-body ol {
+    margin: 4px 0 6px;
+    padding-left: 20px;
+}
+.qf-body .qf-ai-answer-body li {
+    margin: 2px 0;
+}
+.qf-body .qf-ai-answer-body h1,
+.qf-body .qf-ai-answer-body h2,
+.qf-body .qf-ai-answer-body h3,
+.qf-body .qf-ai-answer-body h4 {
+    margin: 8px 0 4px;
+    font-size: 13px;
+    font-weight: 600;
+}
+.qf-body .qf-ai-answer-body pre {
+    margin: 6px 0;
+    padding: 6px 8px;
+    overflow-x: auto;
+    background: var(--background-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.qf-body .qf-ai-answer-body code {
+    font-size: 12px;
+}
+.qf-body .qf-ai-answer-body blockquote {
+    margin: 4px 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--background-modifier-border);
+    color: var(--text-muted);
+}
+.qf-body .qf-ai-answer-body table {
+    border-collapse: collapse;
+    font-size: 12px;
+}
+.qf-body .qf-ai-answer-body th,
+.qf-body .qf-ai-answer-body td {
+    border: 1px solid var(--background-modifier-border);
+    padding: 2px 6px;
+}
+.qf-body .qf-ai-answer-plain {
+    white-space: pre-wrap;
+}
+.qf-body .qf-ai-answer-state {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-normal);
+}
+.qf-body .qf-ai-answer.is-error .qf-ai-answer-state {
+    color: var(--text-error);
+}
+.qf-body .qf-ai-answer-hint {
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--text-muted);
+}
+.qf-body .qf-ai-answer.is-done > .qf-ai-answer-hint {
+    margin-top: 6px;
 }
 
 /* RAG 设置弹窗 */
@@ -1821,5 +2071,24 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+    margin-top: 8px;
+}
+
+/* ---------------- GitHub 备份确认框（4.23.0） ---------------- */
+.modal-content .qf-gitbackup-biglist {
+    margin: 6px 0 10px;
+    padding-left: 18px;
+    font-size: 12px;
+    line-height: 1.7;
+    font-family: var(--font-monospace);
+    color: var(--text-normal);
+    max-height: 220px;
+    overflow: auto;
+}
+
+.modal-content .qf-gitbackup-btns {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
     margin-top: 8px;
 }

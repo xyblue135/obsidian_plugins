@@ -35,12 +35,12 @@
      * mode: "skip"（不看）/ "all"（都看，不限范围）/ 具体枚举值 / "range"（范围）
      * 字段含义与用户口径一一对应：
      *   status / visibility / AI_freshness：不扫描 / 都看 / 只看某一个值
-     *   updated / AI_last_verified：不扫描 / 都看 / 最近 N 天（range + days）
+     *   created / AI_last_verified：不扫描 / 都看 / 最近 N 天（range + days）
      *   AI_technical_depth：不扫描 / 都看 / min~max（range + min + max）
      *   其余：不看 / 看
      */
     const FIELD_KEYS = [
-        "status", "visibility", "updated", "token_count",
+        "status", "visibility", "created", "token_count",
         "AI_last_verified", "AI_title", "AI_tags", "AI_freshness",
         "AI_technical_depth", "AI_freshness_note",
         "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
@@ -50,7 +50,7 @@
         return {
             status: { mode: "all" },
             visibility: { mode: "all" },
-            updated: { mode: "all", days: 90 },
+            created: { mode: "all", days: 90 },
             token_count: { mode: "all" },
             AI_last_verified: { mode: "all", days: 100 },
             AI_title: { mode: "all" },
@@ -69,7 +69,7 @@
     const FIELD_MODES = {
         status: ["skip", "all", "完成", "未完成"],
         visibility: ["skip", "all", "开放", "私密"],
-        updated: ["skip", "all", "range"],
+        created: ["skip", "all", "range"],
         token_count: ["skip", "all"],
         AI_last_verified: ["skip", "all", "range"],
         AI_title: ["skip", "all"],
@@ -101,11 +101,12 @@
         const fields = {};
         for (const k of FIELD_KEYS) {
             const d = def.fields[k];
-            const s = fieldsSrc[k] && typeof fieldsSrc[k] === "object" ? fieldsSrc[k] : {};
+            const one = fieldsSrc[k];
+            const s = one && typeof one === "object" ? one : {};
             let mode = typeof s.mode === "string" && s.mode ? s.mode : d.mode;
             if (!FIELD_MODES[k] || FIELD_MODES[k].indexOf(mode) < 0) mode = d.mode;
             const out = { mode };
-            if (k === "updated" || k === "AI_last_verified") {
+            if (k === "created" || k === "AI_last_verified") {
                 const n = Number(s.days != null ? s.days : d.days);
                 out.days = isFinite(n) && n > 0 ? Math.round(n) : d.days;
             }
@@ -282,9 +283,9 @@
         if (fr !== "skip" && fr !== "all") {
             if (normalizeEnum(m.AI_freshness, "freshness") !== fr) return false;
         }
-        if (f.updated.mode === "range") {
-            const t = parseStampLite(m.updated);
-            if (!t || t < now - f.updated.days * 86400000) return false;
+        if (f.created.mode === "range") {
+            const t = parseStampLite(m.created);
+            if (!t || t < now - f.created.days * 86400000) return false;
         }
         if (f.AI_last_verified.mode === "range") {
             const t = parseStampLite(m.AI_last_verified);
@@ -318,7 +319,8 @@
         push("AI_freshness", "时效", normalizeEnum(m.AI_freshness, "freshness"));
         if (m.AI_technical_depth != null && m.AI_technical_depth !== "") push("AI_technical_depth", "技术深度", String(m.AI_technical_depth));
         if (m.token_count != null && m.token_count !== "") push("token_count", "token 数", String(m.token_count));
-        if (m.updated) push("updated", "更新时间", String(m.updated));
+        const createdVal = m.created;
+        if (createdVal) push("created", "创建时间", String(createdVal));
         if (m.AI_last_verified) push("AI_last_verified", "复检时间", String(m.AI_last_verified));
         if (m.AI_summary_short) push("AI_summary_short", "短摘要", String(m.AI_summary_short));
         if (m.AI_summary_long) push("AI_summary_long", "长摘要", String(m.AI_summary_long));

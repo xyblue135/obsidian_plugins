@@ -1,9 +1,0 @@
-{
-  "id": "00_xyblue135-metadata-ai",
-  "name": "xyblue135 · AI 元数据",
-  "version": "1.0.0",
-  "minAppVersion": "1.7.2",
-  "description": "【xyblue135 开源插件】只做一件事：调兼容 OpenAI 的 API，为白名单内的笔记生成 10 个 AI 元数据字段（AI_title / AI_tags / AI_summary_short / AI_summary_long / AI_technical_depth / AI_take / AI_qa + 时效三键 AI_freshness / AI_freshness_note / AI_last_verified）。模板骨架、格式校验、缺失补全、token 统计等「管理」职责已于 2026-12-09 移交 00_xyblue135-files-diy，本插件不再持有。",
-  "author": "xyblue135",
-  "isDesktopOnly": true
-}

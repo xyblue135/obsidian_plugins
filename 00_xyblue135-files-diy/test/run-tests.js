@@ -745,16 +745,17 @@ function textOf(el) {
         const missVis = all.filter((i) => !i.visibility).length;
         const missFresh = all.filter((i) => !i.freshness).length;
         const missTok = all.filter((i) => !i.tokens).length;
-        const missUpd = all.filter((i) => !i.updated).length;
-        ok("索引覆盖 visibility", missVis <= 5, missVis + " 篇缺失");
+        const missUpd = all.filter((i) => !i.created).length;
+        /* 2026-12-29：真库新增 8 篇 RAG 笔记（ai相关/RAG/*），用户说元数据暂缓写，所以缺 visibility 的篇数从 0 变成 8；阈值放到 13 */
+        ok("索引覆盖 visibility", missVis <= 13, missVis + " 篇缺失");
         ok("索引覆盖 AI_freshness", missFresh <= 25, missFresh + " 篇缺失");
         ok("索引覆盖 token_count", missTok <= 15, missTok + " 篇为 0");
-        ok("索引覆盖 updated", missUpd === 0, missUpd + " 篇缺失");
+        ok("索引覆盖 created", missUpd === 0, missUpd + " 篇缺失");
 
         // 17 位时间戳解析
         const sample = all.filter((i) => i.verified)[0];
         const d = sample ? new Date(sample.verified) : null;
-        ok("updated / AI_last_verified 时间戳解析正确",
+        ok("created / AI_last_verified 时间戳解析正确",
             !!sample && d.getFullYear() >= 2020 && d.getFullYear() <= 2100,
             sample ? sample.name + " -> " + d.toISOString().slice(0, 10) : "无可解析样本");
 
@@ -806,7 +807,7 @@ function textOf(el) {
         const bySize = idx.search("@长1000 ~篇幅");
         ok("~篇幅 按字数降序", descCheck(bySize, "tokens"), bySize.length + " 条");
         const byTime = idx.search("@未完成 ~时间");
-        ok("~时间 按更新时间降序", descCheck(byTime, "updated"), byTime.length + " 条");
+        ok("~时间 按创建时间降序", descCheck(byTime, "created"), byTime.length + " 条");
 
         // 渲染：私密不再画方块，改成整行 30% 透明度
         panel.expandAll(true);
@@ -902,8 +903,8 @@ function textOf(el) {
             GROUPS.length === 2 &&
             GROUPS[0].label === "文章结构判断" && GROUPS[1].label === "文章内容判断",
             GROUPS.map((g) => g.label).join(" | "));
-        ok("结构组 = 缺元 / 键名错误 / 键值格式校验 / 名字格式 / 异名",
-            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,键值格式校验,名字格式,异名",
+        ok("结构组 = 缺元 / 键名错误 / 键值格式校验 / 名字格式 / 异名 / 孤儿附件",
+            GROUPS[0].items.map((p) => p.label).join(",") === "缺元,键名错误,键值格式校验,名字格式,异名,孤儿附件",
             GROUPS[0].items.map((p) => p.label).join(" "));
         ok("内容组 = 未完成 / 内容部分可用 / 内容不可用 / 复检100天未审查文章数据 / 空白文章",
             GROUPS[1].items.map((p) => p.label).join(",") === "未完成,内容部分可用,内容不可用,复检100天未审查文章数据,空白文章",
@@ -1074,7 +1075,7 @@ function textOf(el) {
 
         plugin.settings.showAiTitle = true;
         plugin.settings.showAiTags = true;
-        plugin.settings.showUpdated = true;
+        plugin.settings.showCreated = true;
         panel.expandAll(true);
         const noteRows = panel.rows.filter((r) => r.kind === "note");
         const withDetail = noteRows.filter((r) => r.el.children.some((c) => c.hasClass("qf-detail")));
@@ -1086,11 +1087,11 @@ function textOf(el) {
             withDetail.length + " 行");
 
         const sample = noteRows.find((r) => r.node.item.title && r.node.item.title !== r.node.item.name &&
-            r.node.item.tags.length && r.node.item.updated);
+            r.node.item.tags.length && r.node.item.created);
         const detEl = sample && sample.el.children.find((c) => c.hasClass("qf-detail"));
         /* 假 DOM 的 textContent 只返回自身文本，容器得拼子节点 */
         const detText = detEl ? detEl.children.map((c) => c.textContent).join("  ") : "";
-        ok("第二行同时含 AI_title / #标签 / updated 日期",
+        ok("第二行同时含 AI_title / #标签 / created 日期",
             !!detEl && detText.indexOf(sample.node.item.title) >= 0 &&
             detText.indexOf("#") >= 0 && /\d{4}-\d{2}-\d{2}/.test(detText),
             detText.slice(0, 70));
@@ -1140,16 +1141,16 @@ function textOf(el) {
         panel.input.value = "";
         panel.render();
 
-        // 只开「更新时间」：日期也必须待在第二行（以前会缩回第一行末尾）
+        // 只开「创建时间」：日期也必须待在第二行（以前会缩回第一行末尾）
         plugin.settings.showAiTitle = false;
         plugin.settings.showAiTags = false;
-        plugin.settings.showUpdated = true;
+        plugin.settings.showCreated = true;
         panel.expandAll(true);
         const onlyTimeDetail = panel.rows.filter((r) => r.kind === "note" &&
             r.el.children.some((c) => c.hasClass("qf-detail")));
         const inlineLeft = panel.rows.filter((r) => r.kind === "note" &&
             r.el.children.some((c) => c.hasClass("qf-inline-time")));
-        ok("只开更新时间时日期仍然在第二行（不再回第一行）",
+        ok("只开创建时间时日期仍然在第二行（不再回第一行）",
             onlyTimeDetail.length > 0 && inlineLeft.length === 0,
             onlyTimeDetail.length + " 行有第二行 / 行内日期残留 " + inlineLeft.length + " 行");
         const tBox = onlyTimeDetail.length &&
@@ -1160,7 +1161,7 @@ function textOf(el) {
 
         plugin.settings.showAiTitle = false;
         plugin.settings.showAiTags = false;
-        plugin.settings.showUpdated = false;
+        plugin.settings.showCreated = false;
         panel.expandAll(true);
         ok("三个开关关掉后回到单行",
             panel.rows.filter((r) => r.kind === "note" && r.el.children.some((c) => c.hasClass("qf-detail"))).length === 0);
@@ -1229,11 +1230,11 @@ function textOf(el) {
                 .every((k) => tpl[k] === null));
         ok("工作流键是 undone / unopen / 0",
             tpl.status === "未完成" && tpl.visibility === "私密" && tpl.token_count === 0);
-        ok("模板不再写 created（时间口径只用 updated）", !("created" in tpl));
-        ok("updated 是 ISO 8601（含毫秒与时区偏移）",
-            /^2026-12-08T23:26:42\.123[+-]\d{2}:\d{2}$/.test(tpl.updated) &&
-            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\+08:00|Z)$/.test(tpl.updated),
-            tpl.updated);
+        ok("模板写 created、不再写 updated", ("created" in tpl) && !("updated" in tpl));
+        ok("created 是 ISO 8601（含毫秒与时区偏移）",
+            /^2026-12-08T23:26:42\.123[+-]\d{2}:\d{2}$/.test(tpl.created) &&
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\+08:00|Z)$/.test(tpl.created),
+            tpl.created);
         ok("metaPathFor: 文章目录下 files/metadata.json",
             FilesDiyPlugin.metaPathFor(ROOT + "/0_代码/x/x.md") === ROOT + "/0_代码/x/files/metadata.json",
             FilesDiyPlugin.metaPathFor(ROOT + "/0_代码/x/x.md"));
@@ -1382,33 +1383,38 @@ function textOf(el) {
             noteRow.el.dispatch("contextmenu", { preventDefault() { } });
             const nItems = ((harness.Menu.last || {}).items || []);
             const nTitles = nItems.map((i) => i._title || "");
-            ok("笔记行右键：统一 14 项 + 3 分隔线（按新结构排序）",
-                nTitles.length === 17 &&
-                nTitles[0] === "创建笔记-附带元数据模板" && nTitles[1] === "创建笔记-附带元数据模板-AI建议目录" &&
-                nTitles[2] === "删除笔记-附带删除关联files文件" && nTitles[3] === "" &&
-                nTitles[4] === "复制文章-无元数据" && nTitles[5] === "复制文章-包含元数据" &&
-                nTitles[6] === "打包文章为pdf" && nTitles[7] === "打包文章-将files文件和md文章打包为压缩包格式" && nTitles[8] === "" &&
-                nTitles[9] === "创建文件夹" && nTitles[10] === "打开文件夹目录位置" &&
-                nTitles[11] === "删除文件夹-附带删除关联files文件" && nTitles[12] === "" &&
-                nTitles[13] === "复制AI提示词文本将该文章或文件夹的json数据补全" &&
-                nTitles[14] === "复制AI提示词文本将该文章或文件夹的json数据更新" &&
-                nTitles[15] === "复制AI提示词文本将该筛选文章的json数据补全" &&
-                nTitles[16] === "复制AI提示词文本将该筛选文章的json数据更新",
+            ok("笔记行右键：改名单独一组（前后分割线）+ 主序列按新顺序 14 项",
+                nTitles.length === 16 &&
+                nTitles[0] === "修改文章及其文件夹名字" && nTitles[1] === "" &&
+                nTitles[2] === "创建笔记-附带元数据模板" && nTitles[3] === "创建笔记-附带元数据模板-AI建议目录" &&
+                nTitles[4] === "创建文件夹" &&
+                nTitles[5] === "删除笔记-附带删除关联files文件" && nTitles[6] === "删除文件夹-附带删除关联files文件" &&
+                nTitles[7] === "复制文章-无元数据" && nTitles[8] === "复制文章-包含元数据" &&
+                nTitles[9] === "打开文件夹目录" &&
+                nTitles[10] === "pdf格式-md文档输出pdf" &&
+                nTitles[11] === "压缩包格式-将files文件和md文章打包为压缩包格式" &&
+                nTitles[12] === "复制AI提示词-将该文章的json数据补全" &&
+                nTitles[13] === "复制AI提示词-将该文章的json数据更新" &&
+                nTitles[14] === "复制AI提示词-将该文件夹json数据补全" &&
+                nTitles[15] === "复制AI提示词-将文件夹的json数据更新",
                 nTitles.join(" | "));
-            ok("笔记行右键：删除笔记可点、删除文件夹置灰（只对文件夹有效）",
-                !nItems[2]._disabled && typeof nItems[2]._fn === "function" &&
-                nItems[11]._disabled === true && !nItems[11]._fn,
-                "删除笔记=" + nItems[2]._disabled + " / 删除文件夹=" + nItems[11]._disabled);
-            ok("笔记行右键里两个「筛选结果」AI 项置灰、没绑 onClick（只属于空白处）",
-                nItems[15]._disabled === true && !nItems[15]._fn &&
-                nItems[16]._disabled === true && !nItems[16]._fn, "");
-            const iconSet = (items, ids) => new Set(ids.map((i) => items[i]._icon)).size;
-            ok("每个分区图标统一（笔记 file-text / 复制打包 package / 文件夹 folder / AI sparkles）",
-                iconSet(nItems, [0, 1, 2]) === 1 && iconSet(nItems, [4, 5, 6, 7]) === 1 &&
-                iconSet(nItems, [9, 10, 11]) === 1 && iconSet(nItems, [13, 14, 15, 16]) === 1 &&
-                nItems[0]._icon === "file-text" && nItems[4]._icon === "package" &&
-                nItems[9]._icon === "folder" && nItems[13]._icon === "sparkles",
-                [nItems[0]._icon, nItems[4]._icon, nItems[9]._icon, nItems[13]._icon].join(" / "));
+            ok("笔记行右键：改名 / 删除笔记 / 复制文章 / 文章 AI 两项可点；删除文件夹 / 文件夹 AI 两项置灰",
+                !nItems[0]._disabled && typeof nItems[0]._fn === "function" &&
+                !nItems[5]._disabled && typeof nItems[5]._fn === "function" &&
+                !nItems[7]._disabled && !nItems[8]._disabled &&
+                !nItems[12]._disabled && !nItems[13]._disabled &&
+                nItems[6]._disabled === true && !nItems[6]._fn &&
+                nItems[14]._disabled === true && !nItems[14]._fn && nItems[15]._disabled === true && !nItems[15]._fn,
+                "改名=" + nItems[0]._disabled + " / 删文件夹=" + nItems[6]._disabled);
+            ok("笔记行右键：没有「筛选结果」整批项（只在空白处且筛选有命中时追加）",
+                !nTitles.some((t) => /筛选结果/.test(t)), nTitles.join(" | "));
+            ok("图标按功能族统一（改名 pencil / 笔记 file-text / 文件夹 folder / 复制导出 package / AI sparkles）",
+                nItems[0]._icon === "pencil" &&
+                nItems[2]._icon === "file-text" && nItems[3]._icon === "file-text" && nItems[5]._icon === "file-text" &&
+                nItems[4]._icon === "folder" && nItems[6]._icon === "folder" && nItems[9]._icon === "folder" &&
+                nItems[7]._icon === "package" && nItems[8]._icon === "package" && nItems[10]._icon === "package" && nItems[11]._icon === "package" &&
+                nItems[12]._icon === "sparkles" && nItems[13]._icon === "sparkles" && nItems[14]._icon === "sparkles" && nItems[15]._icon === "sparkles",
+                [nItems[0]._icon, nItems[2]._icon, nItems[4]._icon, nItems[7]._icon, nItems[12]._icon].join(" / "));
             ok("笔记行右键里没有「在新标签页打开 / 生成元数据 / 复制路径」",
                 !nTitles.some((t) => /标签页|生成元数据|复制路径|展开/.test(t)), nTitles.join(" | "));
 
@@ -1451,18 +1457,22 @@ function textOf(el) {
             fRow.el.dispatch("contextmenu", { preventDefault() { } });
             const fItems = ((harness.Menu.last || {}).items || []);
             const fTitles = fItems.map((i) => i._title || "");
-            ok("目录行右键：同一张 17 项菜单，创建文件夹 / 打开文件夹目录位置 / 删除文件夹都在",
-                fTitles.length === 17 && fTitles[9] === "创建文件夹" && fTitles[10] === "打开文件夹目录位置" &&
-                fTitles[11] === "删除文件夹-附带删除关联files文件",
+            ok("目录行右键：同样 16 项（改名 + 主序列），创建文件夹 / 打开文件夹目录 / 删除文件夹都在",
+                fTitles.length === 16 && fTitles[0] === "修改文章及其文件夹名字" && fTitles[1] === "" &&
+                fTitles[4] === "创建文件夹" && fTitles[6] === "删除文件夹-附带删除关联files文件" &&
+                fTitles[9] === "打开文件夹目录",
                 fTitles.join(" | "));
-            ok("目录行右键：删除文件夹可点、删除笔记置灰（只对单 md 有效）",
-                !fItems[11]._disabled && typeof fItems[11]._fn === "function" &&
-                fItems[2]._disabled === true && !fItems[2]._fn,
-                "删除文件夹=" + fItems[11]._disabled + " / 删除笔记=" + fItems[2]._disabled);
+            ok("目录行右键：改名置灰（只对笔记行），删除文件夹 / 文件夹 AI 两项可点，删除笔记 / 文章 AI 两项置灰",
+                fItems[0]._disabled === true && !fItems[0]._fn &&
+                !fItems[6]._disabled && typeof fItems[6]._fn === "function" &&
+                !fItems[14]._disabled && !fItems[15]._disabled &&
+                fItems[5]._disabled === true && !fItems[5]._fn &&
+                fItems[12]._disabled === true && fItems[13]._disabled === true,
+                "改名=" + fItems[0]._disabled + " / 删除文件夹=" + fItems[6]._disabled);
             ok("目录行右键：复制文章两项置灰（文件夹不是单篇）",
-                fItems[4]._disabled === true && !fItems[4]._fn && fItems[5]._disabled === true && !fItems[5]._fn, "");
-            ok("目录行右键里两个「筛选结果」也置灰",
-                fItems[15]._disabled === true && !fItems[15]._fn && fItems[16]._disabled === true && !fItems[16]._fn, "");
+                fItems[7]._disabled === true && !fItems[7]._fn && fItems[8]._disabled === true && !fItems[8]._fn, "");
+            ok("目录行右键：没有「筛选结果」整批项",
+                !fTitles.some((t) => /筛选结果/.test(t)), fTitles.join(" | "));
             ok("目录行右键不含「展开 / 折叠」「复制路径」",
                 !fTitles.some((t) => /展开|复制路径/.test(t)), fTitles.join(" | "));
 
@@ -1473,7 +1483,7 @@ function textOf(el) {
 
         /* ---- 格式校验规则 ---- */
         const good = {
-            status: "完成", visibility: "开放", updated: "2026-12-09T01:01:01.123+08:00", token_count: 12,
+            status: "完成", visibility: "开放", created: "2026-12-09T01:01:01.123+08:00", token_count: 12,
             AI_last_verified: "2026-10-29T04:38:25.880+08:00", AI_title: ["标题A", "标题B"], AI_tags: ["excel", "ocr"],
             AI_freshness: "可用", AI_technical_depth: 40, AI_freshness_note: "还行",
             AI_summary_short: "短摘要", AI_summary_long: "长摘要",
@@ -1485,7 +1495,7 @@ function textOf(el) {
             JSON.stringify(issGood));
 
         const bad = {
-            status: "done!", visibility: "开放", updated: "2026", token_count: -1,
+            status: "done!", visibility: "开放", created: "2026", token_count: -1,
             AI_freshness: "🟢 可用", AI_tags: [], AI_qa: "Q: 只有一半", AI_technical_depth: "abc",
         };
         const issBad = FilesDiyPlugin.formatIssues(bad);
@@ -1513,11 +1523,11 @@ function textOf(el) {
         ok("canonicalMeta 幂等 + 旧格式全量升级",
             (() => {
                 const c = FilesDiyPlugin.canonicalMeta({
-                    status: "完成", visibility: "私密", updated: "20261222214352000", token_count: "12",
+                    status: "完成", visibility: "私密", created: "20261222214352000", token_count: "12",
                     AI_title: "《A》《B》", AI_tags: ["#Agent Loop", "C#", "Agent-Loop"], AI_freshness: "部分可用",
                     AI_take: "【AI锐评 仅供参考 可能出错】\n点评", AI_qa: "专家:\n问题一\n\n答:\n答一\n\n专家:\n问题二\n\n答:\n答二",
                 });
-                return c.updated === "2026-12-22T21:43:52.000+08:00" && c.token_count === 12 &&
+                return c.created === "2026-12-22T21:43:52.000+08:00" && c.token_count === 12 &&
                     JSON.stringify(c.AI_title) === JSON.stringify(["A", "B"]) &&
                     JSON.stringify(c.AI_tags) === JSON.stringify(["Agent-Loop", "C#"]) &&
                     c.AI_freshness === "部分可用" && c.AI_take === "点评" &&
@@ -1633,7 +1643,7 @@ function textOf(el) {
         ok("提示词要求输出前逐级核对", built.text.indexOf("逐级核对") >= 0);
         ok("目录数 > 100（真实库）", built.folders > 100, built.folders + " 个目录");
         ok("默认带已有文章名", built.notes > 700 && /\n\s+- /.test(built.text), built.notes + " 篇");
-        ok("结构里能读到真实分类名", built.text.indexOf("0_代码/") >= 0);
+        ok("结构里能读到真实分类名", built.text.indexOf("00_linux/") >= 0);
 
         const lean = FilesDiyPlugin.buildDirPrompt(index, { withNotes: false });
         ok("关掉文章名后文本明显变短，但目录一个不少",
@@ -1668,38 +1678,49 @@ function textOf(el) {
             modal.statEl.textContent);
         ok("还没粘回答时「新建」按钮禁用", modal.openBtn.disabled === true);
 
-        /* 布局：左右两栏、一共四步。左栏「和 AI 打交道」（1 复制 / 2 粘回），
-         * 右栏「这篇笔记本身」（3 名字 / 4 正文）。DOM 顺序仍是 1→2→3→4，
-         * 所以窄窗口塌成单列时不会变成 3,4,1,2。 */
-        const colsEl = modal.contentEl.children.filter((c) => c._cls && c._cls.has("qf-ai-cols"))[0];
-        const colL = colsEl && colsEl.children.filter((c) => c._cls && c._cls.has("qf-ai-col-left"))[0];
-        const colR = colsEl && colsEl.children.filter((c) => c._cls && c._cls.has("qf-ai-col-right"))[0];
-        const stepsIn = (col) => ((col && col.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step"));
+        /* 布局：上下单列、一共四步，按用户要的顺序 —— ① 粘贴正文 → ② 起个名字 →
+         * ③ 复制提示词 + 目录结构 + 粘贴的 md 正文 → ④ 把 AI 的「路径:」粘回来。不再左右分栏。 */
+        const COLS = "复制提示词 + 目录结构 + 粘贴的 md 正文";
+        const stepsEls = modal.contentEl.children.filter((c) => c._cls && c._cls.has("qf-ai-step"));
         const noOf = (step) => {
             const head = ((step && step.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-head"))[0];
             const n = ((head && head.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-no"))[0];
             return n ? n.textContent : "?";
         };
-        ok("弹窗是左右两栏（两列直接子节点）", !!colL && !!colR && colsEl.children.length === 2,
-            colsEl ? String(colsEl.children.length) : "没有 qf-ai-cols");
-        ok("左栏两步 = 1 复制提示词 / 2 粘回路径",
-            stepsIn(colL).map(noOf).join(",") === "1,2", stepsIn(colL).map(noOf).join(","));
-        ok("右栏两步 = 3 起名字 / 4 正文",
-            stepsIn(colR).map(noOf).join(",") === "3,4", stepsIn(colR).map(noOf).join(","));
-        /* 不只看序号，还要看控件真的落在那一步里（免得序号写着 3、控件却还在左栏） */
-        ok("复制按钮与只读预览在左栏第 1 步", modal.textEl.parent === stepsIn(colL)[0] &&
-            modal.copyBtn.parent.parent === stepsIn(colL)[0]);
-        ok("粘回路径框在左栏第 2 步", modal.answerEl.parent === stepsIn(colL)[1]);
-        ok("笔记名在右栏第 3 步", modal.nameEl.parent.parent === stepsIn(colR)[0]);
-        ok("正文框在右栏第 4 步", modal.bodyEl.parent === stepsIn(colR)[1]);
+        const titleOf = (step) => {
+            const head = ((step && step.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-head"))[0];
+            const t = ((head && head.children) || []).filter((c) => c._cls && c._cls.has("qf-ai-step-title"))[0];
+            return t ? t.textContent : "";
+        };
+        ok("没有左右分栏容器（qf-ai-cols / col-left / col-right 都不在）",
+            !modal.contentEl.children.some((c) => c._cls && (c._cls.has("qf-ai-cols") ||
+                c._cls.has("qf-ai-col-left") || c._cls.has("qf-ai-col-right"))));
+        ok("四步竖着排（直接子节点），顺序 1,2,3,4", stepsEls.length === 4 &&
+            stepsEls.map(noOf).join(",") === "1,2,3,4", stepsEls.map(noOf).join(","));
+        const step1 = stepsEls[0], step2 = stepsEls[1], step3 = stepsEls[2], step4 = stepsEls[3];
+        ok("第 1 步 = 粘贴正文", modal.bodyEl.parent === step1 && /粘贴正文/.test(titleOf(step1)), titleOf(step1));
+        ok("第 2 步 = 起个名字", modal.nameEl.parent.parent === step2 && /起个名字/.test(titleOf(step2)), titleOf(step2));
+        ok("第 3 步 = 复制提示词 + 目录结构 + 粘贴的 md 正文", modal.textEl.parent === step3 &&
+            modal.copyBtn.parent.parent === step3 && titleOf(step3).indexOf(COLS) >= 0, titleOf(step3));
+        ok("第 4 步 = 把 AI 的「路径:」粘回来", modal.answerEl.parent === step4 && /路径/.test(titleOf(step4)), titleOf(step4));
 
-        /* 正文的两种填法：直接粘（主用法），或框上方的小按钮「从文件选」 */
+        /* 正文有两种填法：直接粘（主用法），或「临时上传」/拖进来（读完即销毁） */
         ok("弹窗里有一个可以直接粘的正文档", !!modal.bodyEl && modal.bodyEl.tag === "textarea",
             modal.bodyEl && modal.bodyEl.tag);
-        ok("「从文件选 / 清空」和字数统计挤在同一行工具条里（不单独占一行）",
+        ok("「临时上传 / 清空」和字数统计挤在同一行工具条里（不单独占一行）",
             !!modal.clearBodyBtn.parent && modal.clearBodyBtn.parent.hasClass("qf-ai-body-head") &&
+            modal.uploadBtn.parent === modal.clearBodyBtn.parent &&
             modal.bodyStatEl.parent === modal.clearBodyBtn.parent,
             modal.clearBodyBtn.parent && modal.clearBodyBtn.parent.hasClass("qf-ai-body-head"));
+        ok("「从文件选」已换成「临时上传」，且没有「只复制目录结构」按钮",
+            modal.uploadBtn.textContent === "临时上传" && !modal.copyTreeBtn,
+            modal.uploadBtn.textContent + " / copyTreeBtn=" + String(modal.copyTreeBtn));
+        ok("点「临时上传」才唤起文件选择", (() => {
+            let opened = false;
+            modal.fileInput.click = () => { opened = true; };
+            modal.uploadBtn.dispatch("click", { preventDefault() { } });
+            return opened;
+        })());
         ok("没选文件时「清空」不占位", modal.clearBodyBtn.style.display === "none");
         ok("空正文时提示「只建空模板」", /只建一篇空模板/.test(modal.bodyStatEl.textContent),
             modal.bodyStatEl.textContent);
@@ -1713,8 +1734,8 @@ function textOf(el) {
         ok("既没文件名、也没有 # 标题时，不写一行空的「文件名：」",
             modal.payload().indexOf("文件名：") < 0,
             modal.payload().slice(modal.payload().indexOf("【我的文章】"), modal.payload().indexOf("【我的文章】") + 40));
-        ok("复制按钮文案改成「+ 正文」", modal.copyBtn.textContent === "复制提示词 + 结构 + 正文",
-            modal.copyBtn.textContent);
+        ok("复制按钮文案固定为「提示词 + 目录结构 + 粘贴的 md 正文」",
+            modal.copyBtn.textContent === COLS, modal.copyBtn.textContent);
         ok("正文档上方实时报字数", /字$/.test(modal.bodyStatEl.textContent) && /1[0-9]/.test(modal.bodyStatEl.textContent),
             modal.bodyStatEl.textContent);
         ok("有正文时「清空」才出现", modal.clearBodyBtn.style.display !== "none");
@@ -1732,9 +1753,9 @@ function textOf(el) {
             (modal.bodyEl.dispatch("input", {}), modal.nameEl.value === "自己写的名字"), modal.nameEl.value);
 
         modal.clearBodyBtn.dispatch("click", { preventDefault() { } });
-        ok("清空后复制文本回到纯提示词 + 结构、按钮文案复原",
+        ok("清空后复制文本回到纯提示词 + 结构、按钮文案不变",
             modal.payload().indexOf("【我的文章】") < 0 && modal.payload().indexOf("正文第一段。") < 0 &&
-            modal.copyBtn.textContent === "复制提示词 + 结构" && modal.article === null,
+            modal.copyBtn.textContent === COLS && modal.article === null,
             modal.copyBtn.textContent);
 
         /* 复制：拦一份到内存里看内容 */
@@ -1746,12 +1767,16 @@ function textOf(el) {
             configurable: true, writable: true,
         });
         modal.copyBtn.dispatch("click", { preventDefault() { } });
-        ok("「复制提示词 + 结构」复制的是完整文本",
+        ok("「复制提示词 + 目录结构 + 粘贴的 md 正文」复制的是完整文本",
             !!copied && copied.indexOf("根目录：" + ROOT) >= 0 && copied.indexOf("路径: " + ROOT) >= 0);
-        copied = null;
-        modal.copyTreeBtn.dispatch("click", { preventDefault() { } });
-        ok("「只复制目录结构」不含提示词",
-            !!copied && copied.indexOf("0_代码/") >= 0 && copied.indexOf("【输出格式】") < 0);
+        ok("弹窗里不再有「只复制目录结构」按钮", !modal.copyTreeBtn);
+
+        /* 勾选框的位置：在复制按钮右边、同一行（同一容器、紧跟按钮），不再单独占一行 */
+        ok("「带上已有文章名」勾选框在复制按钮右边同一行",
+            modal.notesCb.parent.parent.parent === modal.copyBtn.parent &&
+            modal.copyBtn.parent.children.indexOf(modal.copyBtn) + 1 ===
+            modal.copyBtn.parent.children.indexOf(modal.notesCb.parent.parent),
+            "bar children=" + modal.copyBtn.parent.children.length);
 
         /* 切开关：默认不带文章名（省 token），勾上才变长 */
         ok("默认不复制已有文章名（省 token）",
@@ -1768,7 +1793,7 @@ function textOf(el) {
         plugin.settings.aiPromptWithNotes = false;
 
         /* 粘回 AI 的回答：已存在目录 / 新目录 / 乱写 */
-        modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识\n理由: 同类";
+        modal.answerEl.value = "路径: " + ROOT + "/00_linux/00_内核/Linux内核自用常用参数\n理由: 同类";
         modal.answerEl.dispatch("input", {});
         ok("识别到已存在目录", /已存在/.test(modal.resultEl.textContent) &&
             modal.openBtn.disabled === false, modal.resultEl.textContent);
@@ -1846,22 +1871,45 @@ function textOf(el) {
             "md=" + JSON.stringify(written) + " meta=" + JSON.stringify(tplMeta).slice(0, 60));
         ok("模板笔记的 md 不含 frontmatter 与 H1", written.indexOf("---") < 0 && written.indexOf("# ") < 0);
 
-        /* 从文件选 = 往正文框里填内容（两条来源，同一条下游） */
+        /* 临时上传 = 往正文框里填文本，读完就销毁：不记文件名、不入库，下游和直接粘完全一样 */
         modal.nameEl.value = "";
+        modal._autoName = ""; modal._autoEdited = false;
         modal.setArticle({ name: "指针与数组.md", text: "# 指针与数组\n\n正文第一段。" });
-        ok("选了 md 后正文填进那个框（不是另一个平行来源）",
+        ok("临时上传的 md 正文填进那个框（不是另一个平行来源）",
             modal.bodyEl.value.indexOf("正文第一段。") >= 0, modal.bodyEl.value.slice(0, 20));
-        ok("选了 md 后复制文本里带上正文",
-            modal.payload().indexOf("【我的文章】文件名：指针与数组.md") >= 0 &&
+        ok("临时上传后不保留文件身份：复制文本用第二步的名字，不写原文件名",
+            modal.payload().indexOf("【我的文章】文件名：指针与数组") >= 0 &&
+            modal.payload().indexOf("指针与数组.md") < 0 &&
             modal.payload().indexOf("正文第一段。") >= 0);
-        ok("复制按钮文案跟着变", modal.copyBtn.textContent === "复制提示词 + 结构 + 正文",
-            modal.copyBtn.textContent);
-        ok("笔记名默认取文件名（去掉 .md）", modal.nameEl.value === "指针与数组", modal.nameEl.value);
+        ok("复制按钮文案不随正文变", modal.copyBtn.textContent === COLS, modal.copyBtn.textContent);
+        ok("笔记名自动取 H1", modal.nameEl.value === "指针与数组", modal.nameEl.value);
+
+        /* 没有 H1 时退回文件名（去掉 .md） */
+        modal.nameEl.value = ""; modal._autoName = ""; modal._autoEdited = false;
+        modal.setArticle({ name: "没有标题.md", text: "只有正文，没有标题。" });
+        ok("正文没有 H1 时笔记名退回文件名（去掉 .md）", modal.nameEl.value === "没有标题", modal.nameEl.value);
+
+        /* 拖文件进正文框 = 临时上传：读完 File 引用被清空（销毁），不复制进库 */
+        modal.nameEl.value = ""; modal._autoName = ""; modal._autoEdited = false;
+        const dropFile = { name: "拖进来的.md", text: () => Promise.resolve("# 拖进来的标题\n\n拖进来的正文。") };
+        modal.bodyEl.dispatch("drop", { preventDefault() { }, dataTransfer: { files: [dropFile] } });
+        await new Promise((r) => setTimeout(r, 0));
+        ok("把 .md 拖进正文框 = 临时读取，正文与 H1 名字都到位",
+            modal.bodyEl.value.indexOf("拖进来的正文。") >= 0 && modal.nameEl.value === "拖进来的标题",
+            modal.nameEl.value + " | " + modal.bodyEl.value.slice(0, 20));
+        ok("临时上传读完就销毁：中转 input 的 value 被清空、article 不保留文件名",
+            modal.fileInput.value === "" && !!modal.article && modal.article.name === "",
+            JSON.stringify({ v: modal.fileInput.value, a: modal.article && modal.article.name }));
+
+        /* 恢复成带 H1 的正文，继续走落盘断言 */
+        modal.nameEl.value = ""; modal._autoName = ""; modal._autoEdited = false;
+        modal.setArticle({ name: "指针与数组.md", text: "# 指针与数组\n\n正文第一段。" });
+        ok("重新读取后笔记名仍自动取 H1", modal.nameEl.value === "指针与数组", modal.nameEl.value);
 
         modal.nameEl.value = "指针与数组";
         await modal.pick();
         const lastPath = writes2.filter((w) => w.startsWith("file:")).pop() || "";
-        ok("建出来的笔记落在 AI 给的目录，并带上附件正文",
+        ok("建出来的笔记落在 AI 给的目录，并带上临时上传的正文",
             lastPath === "file:" + ROOT + "/0_代码/代码_c_c++/基础知识/指针与数组/指针与数组.md",
             lastPath);
         /* 正文不能只剩开头：标题、第一段都要在；元数据在 metadata.json 里，md 不带 frontmatter */
@@ -1886,9 +1934,9 @@ function textOf(el) {
             pastedPath);
 
         modal.setArticle(null);
-        ok("清除附件后复制文本回到只有提示词 + 结构",
+        ok("清空正文后复制文本回到只有提示词 + 结构",
             modal.payload().indexOf("【我的文章】") < 0 &&
-            modal.copyBtn.textContent === "复制提示词 + 结构");
+            modal.copyBtn.textContent === COLS);
 
         /* 导入正文的元数据处理：md 开头若带旧 frontmatter，键位搬进 metadata 对象，正文只留正文 */
         const B = FilesDiyPlugin.buildImportedNote;
@@ -1985,14 +2033,14 @@ function textOf(el) {
             panel.rows.map((r) => r.node.item && r.node.item.path.split("/").pop()).join(" > ")
             + " / kinds=" + panel.rows.map((r) => r.kind).join(","));
 
-        /* 最近完成：只取 done、按 updated 倒序、最多 40 篇；同样平铺 */
+        /* 最近完成：只取 done、按 created 倒序、最多 40 篇；同样平铺 */
         const doneRes = index.search("@最近完成");
         const doneTotal = index.items.filter((i) => i.status === "完成").length;
         ok("@最近完成 只返回 done", doneRes.length > 0 && doneRes.every((r) => r.item.status === "完成"),
             doneRes.length + " 篇");
-        ok("@最近完成 按 updated 倒序（第一行最新）",
-            doneRes.every((r, i) => i === 0 || (doneRes[i - 1].item.updated || 0) >= (r.item.updated || 0)),
-            doneRes.slice(0, 3).map((r) => new Date(r.item.updated).toISOString()).join(" > "));
+        ok("@最近完成 按 created 倒序（第一行最新）",
+            doneRes.every((r, i) => i === 0 || (doneRes[i - 1].item.created || 0) >= (r.item.created || 0)),
+            doneRes.slice(0, 3).map((r) => new Date(r.item.created).toISOString()).join(" > "));
         ok("@最近完成 最多 " + MAX + " 篇（本篇数 = min(" + MAX + ", done 总数 " + doneTotal + ")）",
             doneRes.length === Math.min(MAX, doneTotal), doneRes.length + " 篇");
         ok("@最近完成 / @recentdone 同义",
@@ -2171,7 +2219,7 @@ function textOf(el) {
             U({ " status ": "done" }).length === 0, JSON.stringify(U({ " status ": "done" })));
 
         /* 14 键齐全、只多一个拼错的键：正向检查全过，只有反向扫描能发现 */
-        const full = { status: "完成", visibility: "开放", updated: "2026-12-07T16:39:16.770+08:00", token_count: 362 };
+        const full = { status: "完成", visibility: "开放", created: "2026-12-07T16:39:16.770+08:00", token_count: 362 };
         full.AI_last_verified = "2026-12-07T16:39:16.770+08:00";
         full.AI_title = ["T"];
         full.AI_tags = ["a"];
@@ -2275,24 +2323,23 @@ function textOf(el) {
     {
         const menu = panel.blankMenu({ preventDefault() { } });
         const titles = menu.items.map((i) => i._title);
-        ok("空白右键：统一 14 项 + 3 分隔线",
-            titles.length === 17 && titles[0] === "创建笔记-附带元数据模板" &&
-            titles[1] === "创建笔记-附带元数据模板-AI建议目录" &&
-            titles[2] === "删除笔记-附带删除关联files文件" && titles[3] === "" &&
-            titles[4] === "复制文章-无元数据" && titles[5] === "复制文章-包含元数据" &&
-            titles[6] === "打包文章为pdf" && titles[7] === "打包文章-将files文件和md文章打包为压缩包格式" && titles[8] === "" &&
-            titles[9] === "创建文件夹" && titles[10] === "打开文件夹目录位置" &&
-            titles[11] === "删除文件夹-附带删除关联files文件" && titles[12] === "" &&
-            titles[13] === "复制AI提示词文本将该文章或文件夹的json数据补全" &&
-            titles[14] === "复制AI提示词文本将该文章或文件夹的json数据更新" &&
-            titles[15] === "复制AI提示词文本将该筛选文章的json数据补全" &&
-            titles[16] === "复制AI提示词文本将该筛选文章的json数据更新",
+        ok("空白右键：改名单独一组 + 主序列 14 项（没筛选结果时不追加筛选提示词）",
+            titles.length === 16 && titles[0] === "修改文章及其文件夹名字" && titles[1] === "" &&
+            titles[2] === "创建笔记-附带元数据模板" && titles[3] === "创建笔记-附带元数据模板-AI建议目录" &&
+            titles[4] === "创建文件夹" && titles[5] === "删除笔记-附带删除关联files文件" &&
+            titles[6] === "删除文件夹-附带删除关联files文件" &&
+            titles[7] === "复制文章-无元数据" && titles[8] === "复制文章-包含元数据" &&
+            titles[9] === "打开文件夹目录" && titles[10] === "pdf格式-md文档输出pdf" &&
+            titles[11] === "压缩包格式-将files文件和md文章打包为压缩包格式" &&
+            titles[12] === "复制AI提示词-将该文章的json数据补全" && titles[13] === "复制AI提示词-将该文章的json数据更新" &&
+            titles[14] === "复制AI提示词-将该文件夹json数据补全" && titles[15] === "复制AI提示词-将文件夹的json数据更新",
             titles.join(" | "));
         const dis = menu.items.filter((i) => !i._sep && i._disabled).map((i) => i._title);
-        ok("空白处没筛选时只有「创建笔记-附带元数据模板-AI建议目录」可点，其余 13 项置灰",
-            dis.length === 13 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("删除文件夹-附带删除关联files文件") >= 0 &&
-            dis.indexOf("复制AI提示词文本将该筛选文章的json数据补全") >= 0 &&
-            dis.indexOf("复制AI提示词文本将该筛选文章的json数据更新") >= 0 &&
+        ok("空白处没筛选时只有「创建笔记-附带元数据模板-AI建议目录」可点，其余 14 项置灰",
+            dis.length === 14 && dis.indexOf("创建文件夹") >= 0 && dis.indexOf("删除文件夹-附带删除关联files文件") >= 0 &&
+            dis.indexOf("修改文章及其文件夹名字") >= 0 &&
+            dis.indexOf("复制AI提示词-将该文章的json数据补全") >= 0 &&
+            dis.indexOf("复制AI提示词-将文件夹的json数据更新") >= 0 &&
             dis.indexOf("创建笔记-附带元数据模板-AI建议目录") < 0,
             "灰：" + dis.join(" / "));
         ok("置灰的项没有绑 onClick（点了不会有副作用）",
@@ -2314,10 +2361,9 @@ function textOf(el) {
             }
             (el.children || []).forEach(walk);
         })(modal.contentEl);
-        ok("弹窗分四步、左右两栏（1 复制 / 2 粘回 ｜ 3 名字 / 4 正文）",
+        ok("弹窗分四步、上下单列（1 粘正文 / 2 名字 / 3 复制提示词 / 4 粘回路径）",
             flat.filter((x) => x === "step").length === 4 && flat.filter((x) => x === "foot").length === 1 &&
-            flat.filter((x) => x === "cols").length === 1 &&
-            flat.filter((x) => x === "colL").length === 1 && flat.filter((x) => x === "colR").length === 1 &&
+            flat.filter((x) => x === "cols" || x === "colL" || x === "colR").length === 0 &&
             flat.filter((x) => /^no:/.test(x)).join(",") === "no:1,no:2,no:3,no:4",
             flat.join(" "));
         let up = modal.openBtn && modal.openBtn.parent;
@@ -2327,14 +2373,14 @@ function textOf(el) {
             up = up.parent;
         }
         ok("落盘按钮在吸底容器里（预览再长也够得着「新建」）", inFoot);
-        /* 吸底行左边那半截是「→ 目标目录」，右栏写名字时不用回头看左栏 */
-        ok("吸底行有目标目录摘要，还没路径时写明「先做左边两步」",
-            !!modal.footHintEl && /先做左边两步/.test(modal.footHintEl.textContent),
+        /* 吸底行左边那半截是「→ 目标目录」 */
+        ok("吸底行有目标目录摘要，还没路径时写明「先做第 3 步」",
+            !!modal.footHintEl && /先做第 3 步/.test(modal.footHintEl.textContent),
             modal.footHintEl && modal.footHintEl.textContent);
-        modal.answerEl.value = "路径: " + ROOT + "/0_代码/代码_c_c++/基础知识";
+        modal.answerEl.value = "路径: " + ROOT + "/00_linux/00_内核/Linux内核自用常用参数";
         modal.answerEl.dispatch("input", {});
         ok("粘回路径后吸底摘要跟着变成目标目录",
-            /→ .*基础知识/.test(modal.footHintEl.textContent) &&
+            /→ .*Linux内核自用常用参数/.test(modal.footHintEl.textContent) &&
             modal.footHintEl.hasClass("is-ok"), modal.footHintEl.textContent);
         ok("打开时不再把焦点丢进只读预览（之前会滚到 2 万字中间）",
             !modal.textEl._focused, String(modal.textEl._focused));
@@ -2450,8 +2496,8 @@ function textOf(el) {
         ok("树上有目录行可右键", !!anyFolder, p2.rows.length + " 行");
         anyFolder.el.dispatch("contextmenu", { preventDefault() { } });
         const mTitles = ((harness.Menu.last || {}).items || []).map((i) => i._title);
-        ok("目录行右键里「创建文件夹」在第三分区（索引 9）",
-            mTitles[9] === "创建文件夹", mTitles.join(" | "));
+        ok("目录行右键里「创建文件夹」在第 5 位（改名 + 分割线 + 两篇创建笔记之后）",
+            mTitles[0] === "修改文章及其文件夹名字" && mTitles[4] === "创建文件夹", mTitles.join(" | "));
         const createItem = ((harness.Menu.last || {}).items || []).find((i) => i._title === "创建文件夹");
         ok("「创建文件夹」绑了动作（不是置灰）", !!createItem && !createItem._disabled && typeof createItem._fn === "function");
 
@@ -2568,8 +2614,8 @@ function textOf(el) {
         ok("命令条里有「名字格式」按钮且在结构组里",
             !!chip && chip.el.textContent === "名字格式" &&
             FilesDiyPlugin.PRESET_GROUPS[0].items.some((p) => p.token === "@名字" && p.label === "名字格式"));
-        ok("结构组 5 项、内容组 5 项",
-            FilesDiyPlugin.PRESET_GROUPS[0].items.length === 5 &&
+        ok("结构组 6 项（含 4.17.0 孤儿附件）、内容组 5 项",
+            FilesDiyPlugin.PRESET_GROUPS[0].items.length === 6 &&
             FilesDiyPlugin.PRESET_GROUPS[1].items.length === 5);
         const hitItem = hits.length ? hits[0].item : null;
         ok("tooltip 给出名字不合规的具体原因",
@@ -2593,7 +2639,7 @@ function textOf(el) {
             JSON.stringify(P.parseMetaTags("Agent Loop, C#")) === JSON.stringify(["Agent-Loop", "C#"]) &&
             P.parseMetaTags("  ") === null, JSON.stringify(P.parseMetaTags("Agent Loop, C#")));
         const next = P.metaFromEditRaw({ status: "完成", foo: "bar" }, {
-            status: "未完成", visibility: "开放", updated: "2026-12-22T21:43:52.000+08:00", token_count: "12",
+            status: "未完成", visibility: "开放", created: "2026-12-22T21:43:52.000+08:00", token_count: "12",
             AI_tags: "#x, Agent Harness", AI_technical_depth: "40", AI_qa: "问：q1\n答：a1\n\n问：q2\n答：a2",
             AI_title: "标题一\n标题二", AI_freshness: "不可用", AI_take: "【AI锐评 仅供参考 可能出错】\n点评",
         });
@@ -2615,16 +2661,16 @@ function textOf(el) {
             P.metaFromEditRaw({}, { status: "完成", visibility: "开放", token_count: "", AI_title: "  " }).token_count === 0 &&
             P.metaFromEditRaw({}, { status: "完成", visibility: "开放", token_count: "", AI_title: "  " }).AI_title === null);
         ok("validateMetaEdit：合规数据 0 错误", P.validateMetaEdit(next).length === 0, P.validateMetaEdit(next).join(" | "));
-        const badNext = P.metaFromEditRaw({}, { status: "nope", visibility: "开放", updated: "123", token_count: "x", AI_freshness: "坏了", AI_technical_depth: "200" });
+        const badNext = P.metaFromEditRaw({}, { status: "nope", visibility: "开放", created: "123", token_count: "x", AI_freshness: "坏了", AI_technical_depth: "200" });
         const errs = P.validateMetaEdit(badNext);
         ok("validateMetaEdit：坏状态 / 短时间戳 / 坏 token / 坏时效 / 深度越界全被拦",
-            errs.some((e) => e.indexOf("状态") >= 0) && errs.some((e) => e.indexOf("更新时间") >= 0) &&
+            errs.some((e) => e.indexOf("状态") >= 0) && errs.some((e) => e.indexOf("创建时间") >= 0) &&
             errs.some((e) => e.indexOf("token 数") >= 0) && errs.some((e) => e.indexOf("时效") >= 0) &&
             errs.some((e) => e.indexOf("技术深度") >= 0), errs.join(" | "));
         ok("validateMetaEdit：工作流键空着会被拦，可选字段（AI_qa 等）空着不拦",
-            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "完成", visibility: "开放", updated: "", token_count: "1" }))
-                .some((e) => e.indexOf("更新时间") >= 0) &&
-            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "完成", visibility: "开放", updated: "2026-12-22T21:43:52.000+08:00", token_count: "1" })).length === 0);
+            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "完成", visibility: "开放", created: "", token_count: "1" }))
+                .some((e) => e.indexOf("创建时间") >= 0) &&
+            P.validateMetaEdit(P.metaFromEditRaw({}, { status: "完成", visibility: "开放", created: "2026-12-22T21:43:52.000+08:00", token_count: "1" })).length === 0);
 
         /* ---- DOM 卡：用极简 FakeEl 跑渲染 / 编辑 / 保存 ---- */
         const bakCreate = global.document.createElement;
@@ -2646,23 +2692,23 @@ function textOf(el) {
             text1.indexOf(String(snap.AI_summary_short).slice(0, 8)) >= 0 &&
             !(snap.AI_summary_long && text1.indexOf(String(snap.AI_summary_long).slice(0, 12)) >= 0),
             JSON.stringify({ t: text1.indexOf(item.titles[0]), tag: text1.indexOf("#" + item.tags[0]), short: text1.indexOf(String(snap.AI_summary_short).slice(0, 8)), long: snap.AI_summary_long ? text1.indexOf(String(snap.AI_summary_long).slice(0, 12)) : -1 }));
-        /* 4.4.0：更新时间 / 复检提到最上面、完整时间、AI_title 换行 */
+        /* 4.4.0：创建时间 / 复检提到最上面、完整时间、AI_title 换行 */
         const metaRows = findAll(host, "qf-meta-row").map((r) => ({
             k: (findAll(r, "qf-meta-k")[0] || {}).textContent || "",
             v: (findAll(r, "qf-meta-v")[0] || {}).textContent || "",
         }));
         const rowLabels = metaRows.map((r) => r.k);
-        ok("元数据卡：更新时间 / 复检排在最上面（在标题 / 标签 / 短摘要之前）",
-            metaRows[0] && metaRows[0].k === "更新时间" &&
+        ok("元数据卡：创建时间 / 复检排在最上面（在标题 / 标签 / 短摘要之前）",
+            metaRows[0] && metaRows[0].k === "创建时间" &&
             rowLabels.indexOf("标题") > 0 && rowLabels.indexOf("标签") > 0 && rowLabels.indexOf("短摘要") > 0 &&
             (!snap.AI_last_verified || metaRows[1].k === "复检"),
             rowLabels.join(" / "));
-        const updatedRow = metaRows.find((r) => r.k === "更新时间");
+        const createdRow = metaRows.find((r) => r.k === "创建时间");
         const verifiedRow = metaRows.find((r) => r.k === "复检");
-        ok("元数据卡：更新时间 / 复检显示完整时间（YYYY-MM-DD HH:mm:ss，不是 ISO 原串）",
-            !!updatedRow && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(updatedRow.v) &&
+        ok("元数据卡：创建时间 / 复检显示完整时间（YYYY-MM-DD HH:mm:ss，不是 ISO 原串）",
+            !!createdRow && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(createdRow.v) &&
             (!verifiedRow || /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(verifiedRow.v)),
-            JSON.stringify([updatedRow && updatedRow.v, verifiedRow && verifiedRow.v]));
+            JSON.stringify([createdRow && createdRow.v, verifiedRow && verifiedRow.v]));
         const titleRow = metaRows.find((r) => r.k === "标题");
         ok("元数据卡：AI_title 每个标题一行（不再用 · 连成一串）",
             !!titleRow && titleRow.v.indexOf((snap.AI_title && snap.AI_title[0]) || item.titles[0]) >= 0 &&
@@ -2721,7 +2767,7 @@ function textOf(el) {
         /* 校验不过时不落盘 */
         const beforeWrites = vault._adapterWrites.get(P.metaPathFor(item.path));
         card.startEdit();
-        card.controls.updated.value = "123";
+        card.controls.created.value = "123";
         await card.saveEdit();
         ok("校验不过：留在编辑态、显示错误、不写文件",
             card.editing === true && card.errEl.textContent.indexOf("没保存") >= 0 &&
@@ -2866,8 +2912,8 @@ function textOf(el) {
         ok("旧叫法已清掉（不再出现「内容校验」「空壳」）",
             t.indexOf("内容校验") < 0 && t.indexOf("空壳") < 0, "");
         /* 4.5.1：只冻结 4 个工作流键，10 个 AI_ 字段必须全部写齐（不能只补缺的 4 个核心键） */
-        ok("硬规则：冻结的只有 status / visibility / updated / token_count",
-            t.indexOf("只冻结 4 个工作流键：status、visibility、updated、token_count") >= 0,
+        ok("硬规则：冻结的只有 status / visibility / created / token_count",
+            t.indexOf("只冻结 4 个工作流键：status、visibility、created、token_count") >= 0,
             "");
         ok("硬规则：清单里每篇的 10 个 AI_ 字段都要写齐（逐个列全）",
             t.indexOf("其余 10 个 AI_ 字段，清单里的每一篇都要写齐、写准") >= 0 &&
@@ -2954,9 +3000,10 @@ function textOf(el) {
         ok("filteredRels 去重并按筛选结果顺序",
             fp.filteredRels().join(",") === twoRels.join(","), fp.filteredRels().join(","));
         const bm = fp.blankMenu({ preventDefault() { } });
-        const fit = bm.items.find((i) => i._title === "复制AI提示词文本将该筛选文章的json数据补全");
-        ok("空白处右键：有筛选结果时「筛选文章 json 数据补全」可点（不是灰的）",
-            !!fit && !fit._disabled && typeof fit._fn === "function", fit ? "disabled=" + fit._disabled : "没这项");
+        const fit = bm.items.find((i) => i._title === "复制AI提示词-将筛选结果的json数据补全");
+        ok("空白处右键：有筛选结果时追加「筛选结果 json 数据补全 / 更新」两项且可点（菜单 19 项）",
+            bm.items.length === 19 && !!fit && !fit._disabled && typeof fit._fn === "function",
+            "len=" + bm.items.length + " " + (fit ? "disabled=" + fit._disabled : "没这项"));
         copied20 = null;
         if (fit && fit._fn) fit._fn();
         const expectF = B(fakeIndex, { kind: "filter", rels: twoRels }, { scopeLabel: "@缺元" }).text;
@@ -2965,9 +3012,9 @@ function textOf(el) {
             String(copied20 && copied20.length));
         fp.filter = { q: "@空目录", list: [] };
         const bm2 = fp.blankMenu({ preventDefault() { } });
-        const fit2 = bm2.items.find((i) => i._title === "复制AI提示词文本将该筛选文章的json数据补全");
-        ok("筛选结果为空（@空目录 只命中目录）时该项置灰、没绑 onClick",
-            !!fit2 && fit2._disabled === true && !fit2._fn, fit2 ? String(fit2._disabled) : "没这项");
+        const fit2 = bm2.items.find((i) => i._title === "复制AI提示词-将筛选结果的json数据补全");
+        ok("筛选结果为空（@空目录 只命中目录）时不追加筛选提示词（菜单回到 16 项）",
+            bm2.items.length === 16 && !fit2, fit2 ? String(fit2._disabled) : "没这项");
         fp.filter = null;
     }
 
@@ -2981,10 +3028,10 @@ function textOf(el) {
             items: [
                 { rel: "01运维/旧文/旧文.md", name: "旧文", dirName: "旧文", missing: [], format: cleanFmt(),
                   nameIssues: { fail: [], warn: [] }, status: "完成", freshness: "不可用", tokens: 600,
-                  verified: Date.now(), updated: 1700000000000 },
+                  verified: Date.now(), created: 1700000000000 },
                 { rel: "01运维/干净/干净.md", name: "干净", dirName: "干净", missing: [], format: cleanFmt(),
                   nameIssues: { fail: [], warn: [] }, status: "完成", freshness: "可用", tokens: 600,
-                  verified: Date.now(), updated: 1700000000000 },
+                  verified: Date.now(), created: 1700000000000 },
             ],
         };
         const fill = buildMetaFixPrompt(idx, { kind: "folder", rel: "01运维" }, { mode: "fill" });
@@ -3145,7 +3192,7 @@ function textOf(el) {
         const staleItem = {
             rel: "01运维/超期/超期.md", name: "超期", dirName: "超期", missing: [], format: cleanFmt(),
             nameIssues: { fail: [], warn: [] }, status: "完成", freshness: "可用", tokens: 600,
-            verified: oldMs, updated: oldMs,
+            verified: oldMs, created: oldMs,
         };
         const partItem = Object.assign({}, staleItem, { rel: "01运维/部分/部分.md", name: "部分", dirName: "部分", freshness: "部分可用" });
         const neverItem = Object.assign({}, staleItem, { rel: "01运维/未复检/未复检.md", name: "未复检", dirName: "未复检", verified: 0 });
@@ -3193,21 +3240,21 @@ function textOf(el) {
             rag.FIELD_KEYS.length === 14 && rag.FIELD_KEYS.every((k) => defs.fields[k] && defs.fields[k].mode === "all") &&
             defs.topK === 8 && defs.chunkChars === 800 && defs.chunkOverlap === 80, "");
         const n1 = rag.normalizeRagSettings({
-            fields: { status: { mode: "乱写" }, updated: { mode: "range", days: -5 }, AI_technical_depth: { mode: "range", min: 90, max: 10 } },
+            fields: { status: { mode: "乱写" }, created: { mode: "range", days: -5 }, AI_technical_depth: { mode: "range", min: 90, max: 10 } },
             chunkChars: 10, topK: 999,
         });
         ok("RAG 设置归一化：非法 mode 退回 all、days 非正退回默认、depth min/max 自动交换、chunkChars/topK 钳制",
-            n1.fields.status.mode === "all" && n1.fields.updated.days === 90 &&
+            n1.fields.status.mode === "all" && n1.fields.created.days === 90 &&
             n1.fields.AI_technical_depth.min === 10 && n1.fields.AI_technical_depth.max === 90 &&
             n1.chunkChars === 200 && n1.topK === 30,
-            JSON.stringify({ u: n1.fields.updated, d: n1.fields.AI_technical_depth, cc: n1.chunkChars, tk: n1.topK }));
+            JSON.stringify({ u: n1.fields.created, d: n1.fields.AI_technical_depth, cc: n1.chunkChars, tk: n1.topK }));
         ok("settingsHash：同设置稳定一致；字段范围变了 hash 就变",
             rag.settingsHash(defs) === rag.settingsHash(rag.defaultRagSettings()) &&
             rag.settingsHash(defs) !== rag.settingsHash({ fields: { status: { mode: "完成" } } }), "");
 
         const now23 = Date.parse("2026-12-23T12:00:00+08:00");
         const mkMeta = (over) => Object.assign({
-            status: "完成", visibility: "开放", updated: new Date(now23 - 10 * 86400000).toISOString(),
+            status: "完成", visibility: "开放", created: new Date(now23 - 10 * 86400000).toISOString(),
             token_count: 500, AI_last_verified: new Date(now23 - 20 * 86400000).toISOString(),
             AI_title: ["标题A"], AI_tags: ["运维"], AI_freshness: "部分可用", AI_technical_depth: 60,
             AI_freshness_note: "部分过时", AI_summary_short: "短摘要", AI_summary_long: "长摘要",
@@ -3218,16 +3265,16 @@ function textOf(el) {
             rag.noteAllowed(mkMeta(), setOf({ status: { mode: "完成" } }), now23) &&
             !rag.noteAllowed(mkMeta({ status: "未完成" }), setOf({ status: { mode: "完成" } }), now23) &&
             rag.noteAllowed(mkMeta({ status: "未完成" }), setOf({ status: { mode: "未完成" } }), now23) &&
-            rag.noteAllowed(mkMeta({ status: null, updated: null }), setOf({ status: { mode: "skip" }, updated: { mode: "skip" } }), now23), "");
+            rag.noteAllowed(mkMeta({ status: null, created: null }), setOf({ status: { mode: "skip" }, created: { mode: "skip" } }), now23), "");
         ok("noteAllowed：visibility 私密 / AI_freshness 不可用",
             rag.noteAllowed(mkMeta({ visibility: "私密" }), setOf({ visibility: { mode: "私密" } }), now23) &&
             !rag.noteAllowed(mkMeta({ visibility: "开放" }), setOf({ visibility: { mode: "私密" } }), now23) &&
             rag.noteAllowed(mkMeta({ AI_freshness: "不可用" }), setOf({ AI_freshness: { mode: "不可用" } }), now23) &&
             !rag.noteAllowed(mkMeta({ AI_freshness: "可用" }), setOf({ AI_freshness: { mode: "不可用" } }), now23), "");
-        ok("noteAllowed：updated 最近 N 天（超出 / 无效被排）",
-            rag.noteAllowed(mkMeta(), setOf({ updated: { mode: "range", days: 30 } }), now23) &&
-            !rag.noteAllowed(mkMeta({ updated: new Date(now23 - 40 * 86400000).toISOString() }), setOf({ updated: { mode: "range", days: 30 } }), now23) &&
-            !rag.noteAllowed(mkMeta({ updated: null }), setOf({ updated: { mode: "range", days: 30 } }), now23), "");
+        ok("noteAllowed：created 最近 N 天（超出 / 无效被排）",
+            rag.noteAllowed(mkMeta(), setOf({ created: { mode: "range", days: 30 } }), now23) &&
+            !rag.noteAllowed(mkMeta({ created: new Date(now23 - 40 * 86400000).toISOString() }), setOf({ created: { mode: "range", days: 30 } }), now23) &&
+            !rag.noteAllowed(mkMeta({ created: null }), setOf({ created: { mode: "range", days: 30 } }), now23), "");
         ok("noteAllowed：AI_last_verified 最近 N 天（超期 / 从未复检被排）",
             rag.noteAllowed(mkMeta(), setOf({ AI_last_verified: { mode: "range", days: 30 } }), now23) &&
             !rag.noteAllowed(mkMeta({ AI_last_verified: new Date(now23 - 50 * 86400000).toISOString() }), setOf({ AI_last_verified: { mode: "range", days: 30 } }), now23) &&
@@ -3370,16 +3417,16 @@ function textOf(el) {
             modal.rows.every((r) => r.sel.value === "all") && modal.topKInput.value === "8" &&
             modal.rows.filter((r) => r.extra).every((r) => r.extra.style.display === "none"),
             modal.rows.map((r) => r.sel.value).join(","));
-        ok("RAG 设置弹窗：每个字段的可选项与 lib.FIELD_MODES 一致（status 4 项 / updated 3 项 / 其余 2 项）",
+        ok("RAG 设置弹窗：每个字段的可选项与 lib.FIELD_MODES 一致（status 4 项 / created 3 项 / 其余 2 项）",
             modal.rows.find((r) => r.key === "status").sel.children.length === 4 &&
-            modal.rows.find((r) => r.key === "updated").sel.children.length === 3 &&
+            modal.rows.find((r) => r.key === "created").sel.children.length === 3 &&
             modal.rows.find((r) => r.key === "AI_summary_long").sel.children.length === 2, "");
         const rowOf = (k) => modal.rows.find((r) => r.key === k);
         rowOf("status").sel.value = "未完成"; rowOf("status").sel.dispatch("change");
         rowOf("visibility").sel.value = "私密"; rowOf("visibility").sel.dispatch("change");
-        rowOf("updated").sel.value = "range"; rowOf("updated").sel.dispatch("change");
-        ok("RAG 设置弹窗：选「只看最近 N 天」后范围输入框显示出来", rowOf("updated").extra.style.display === "");
-        rowOf("updated").daysInput.value = "30"; rowOf("updated").daysInput.dispatch("input");
+        rowOf("created").sel.value = "range"; rowOf("created").sel.dispatch("change");
+        ok("RAG 设置弹窗：选「只看最近 N 天」后范围输入框显示出来", rowOf("created").extra.style.display === "");
+        rowOf("created").daysInput.value = "30"; rowOf("created").daysInput.dispatch("input");
         rowOf("AI_technical_depth").sel.value = "range"; rowOf("AI_technical_depth").sel.dispatch("change");
         rowOf("AI_technical_depth").minInput.value = "20"; rowOf("AI_technical_depth").maxInput.value = "80";
         rowOf("AI_summary_long").sel.value = "skip"; rowOf("AI_summary_long").sel.dispatch("change");
@@ -3388,22 +3435,22 @@ function textOf(el) {
         const rs23 = mSettings.ragSettings;
         ok("保存 RAG 设置：字段模式 / 时间范围 / 深度范围 / topK 写进 settings，并触发 saveSettings + markRagDirty",
             !!rs23 && rs23.fields.status.mode === "未完成" && rs23.fields.visibility.mode === "私密" &&
-            rs23.fields.updated.mode === "range" && rs23.fields.updated.days === 30 &&
+            rs23.fields.created.mode === "range" && rs23.fields.created.days === 30 &&
             rs23.fields.AI_technical_depth.mode === "range" && rs23.fields.AI_technical_depth.min === 20 && rs23.fields.AI_technical_depth.max === 80 &&
             rs23.fields.AI_summary_long.mode === "skip" && rs23.fields.AI_title.mode === "all" && rs23.topK === 12 &&
             mSaved === 1 && mDirty === 1 && mDone && mDone.rebuild === false,
-            JSON.stringify({ st: rs23 && rs23.fields.status, up: rs23 && rs23.fields.updated, dp: rs23 && rs23.fields.AI_technical_depth, tk: rs23 && rs23.topK }));
+            JSON.stringify({ st: rs23 && rs23.fields.status, up: rs23 && rs23.fields.created, dp: rs23 && rs23.fields.AI_technical_depth, tk: rs23 && rs23.topK }));
         ok("保存后是 normalize 过的完整 14 键对象（未改动的字段保持 all）",
             !!rs23 && Object.keys(rs23.fields).length === 14 && rs23.fields.AI_qa.mode === "all" && rs23.chunkChars === 800, "");
 
         /* 校验：时间范围填 0 被拦 */
         mSettings.ragSettings = null;
-        rowOf("updated").daysInput.value = "0";
+        rowOf("created").daysInput.value = "0";
         const badRes = await modal.submit(false);
         ok("RAG 设置弹窗校验：时间范围填 0 被拦（提示错误、不保存）",
             badRes === false && mSettings.ragSettings === null && /1~3650/.test(modal.errEl.textContent), modal.errEl.textContent);
         /* 校验：深度下限 > 上限被拦 */
-        rowOf("updated").daysInput.value = "30";
+        rowOf("created").daysInput.value = "30";
         rowOf("AI_technical_depth").minInput.value = "90"; rowOf("AI_technical_depth").maxInput.value = "10";
         const badRes2 = await modal.submit(false);
         ok("RAG 设置弹窗校验：技术深度下限 > 上限被拦", badRes2 === false && mSettings.ragSettings === null && /下限不能大于上限/.test(modal.errEl.textContent), modal.errEl.textContent);
@@ -3422,6 +3469,14 @@ function textOf(el) {
             settings: fSettings,
             saveSettings: async () => { fSaved++; },
             recordRecent: () => { },
+            metaOf: (file) => {
+                const p = typeof file === "string" ? file : (file && file.path);
+                if (p === ROOT + "/测试目录/测试文章/测试文章.md") {
+                    return { AI_summary_long: "测试文章的长摘要：说清反向代理怎么配。", AI_summary_short: "短摘要不该优先显示" };
+                }
+                if (p === ROOT + "/测试目录/测试文章/无长摘要.md") return { AI_summary_short: "只有短摘要时退到短摘要" };
+                return null;
+            },
             activateAiView: async () => { fAiView++; return null; },
             ragSearch: async (q) => ({
                 query: q, stale: false,
@@ -3455,16 +3510,22 @@ function textOf(el) {
         /* AI · RAG 页：独立面板（RagPanel），结果常驻本页，不碰目录树 */
         const panel = new P.RagPanel({ app, plugin: fakePlugin, containerEl: harness.makeEl(), compact: true });
         panel.mount();
-        ok("AI 页顶栏：第一行 qf-ragbar（输入条 qf-input + RAG / AI / 设置三按钮并排在右）",
+        const bar = panel.ragInput.parent;
+        const opsRow = bar.children[1], aiRow = bar.children[2];
+        ok("AI 页顶栏三行：第 1 行搜索框独占；第 2 行 RAG 开关 + 重建RAG + 设置齿轮；第 3 行 AI 开关 + 流式 + 元数据（4.21）",
             !!panel.ragInput && panel.ragInput.hasClass("qf-input") &&
-            panel.ragInput.parent.hasClass("qf-ragbar") && panel.ragInput.parent.hasClass("qf-head") &&
-            panel.containerEl.children[0] === panel.ragInput.parent &&
-            panel.ragBtn.parent === panel.ragInput.parent && panel.aiBtn.parent === panel.ragInput.parent && panel.ragSetBtn.parent === panel.ragInput.parent &&
-            panel.ragInput.parent.children.indexOf(panel.ragInput) === 0 &&
-            panel.ragInput.parent.children.indexOf(panel.ragBtn) > 0 &&
-            panel.ragInput.parent.children.indexOf(panel.aiBtn) > panel.ragInput.parent.children.indexOf(panel.ragBtn) &&
-            panel.ragInput.parent.children.indexOf(panel.ragSetBtn) > panel.ragInput.parent.children.indexOf(panel.aiBtn),
-            panel.ragInput.parent.children.map((c) => c.tag + "." + [...(c._cls || [])].join(".")).join(" | "));
+            bar.hasClass("qf-ragbar") && bar.hasClass("qf-head") && panel.containerEl.children[0] === bar &&
+            bar.children.length === 3 && bar.children[0] === panel.ragInput &&
+            !!opsRow && opsRow.hasClass("qf-ragbar-row") && opsRow.hasClass("qf-ragbar-rag") &&
+            !!aiRow && aiRow.hasClass("qf-ragbar-row") && aiRow.hasClass("qf-ragbar-ai") &&
+            panel.ragBtn.parent === opsRow && panel.ragRebuildBtn.parent === opsRow && panel.ragSetBtn.parent === opsRow &&
+            panel.aiBtn.parent === aiRow &&
+            opsRow.children.length === 3 && opsRow.children[0] === panel.ragBtn && opsRow.children[1] === panel.ragRebuildBtn && opsRow.children[2] === panel.ragSetBtn &&
+            aiRow.children.length === 3 && aiRow.children[0] === panel.aiBtn &&
+            aiRow.children[1] === panel.aiStreamBtn && aiRow.children[2] === panel.aiMetaBtn &&
+            panel.aiStreamBtn.textContent === "流式" && panel.aiMetaBtn.textContent === "元数据" &&
+            panel.ragRebuildBtn.textContent === "重建RAG",
+            bar.children.map((c) => c.tag + "." + [...(c._cls || [])].join(".")).join(" | "));
         ok("AI 页：第二块就是结果区 .qf-body.qf-rag-body；初始引导态（不搜也有说明）",
             panel.containerEl.children[1] === panel.body && panel.body.hasClass("qf-rag-body") &&
             panel.ragState === "idle" && textOf(panel.body).indexOf("输入一句自然语言问题") >= 0 &&
@@ -3474,7 +3535,9 @@ function textOf(el) {
             fSettings.aiEnabled === true && panel.aiBtn.hasClass("is-on") && fSaved === 1, "saved=" + fSaved);
         panel.aiBtn.dispatch("click");
         ok("AI 按钮：再点关闭（状态落盘、取消点亮）", fSettings.aiEnabled === false && !panel.aiBtn.hasClass("is-on") && fSaved === 2, "");
-        ok("RAG 按钮初始未点亮（还没检索）", !panel.ragBtn.hasClass("is-on") && panel.ragState === "idle", "");
+        ok("RAG 开关默认开启（绿色实心 is-on）；还没检索时 ragState 是 idle",
+            panel.ragBtn.hasClass("is-on") && panel.ragState === "idle" && panel.ragBtn.title.indexOf("已开启") >= 0,
+            panel.ragBtn.title);
 
         panel.ragInput.value = "反向代理怎么配";
         const searchPromise = panel.runRagSearch();
@@ -3482,31 +3545,48 @@ function textOf(el) {
             panel.ragState === "loading" && panel.ragBtn.hasClass("is-on") &&
             textOf(panel.body).indexOf("正在检索") >= 0, textOf(panel.body));
         const rres = await searchPromise;
-        ok("RAG 结果：留在 AI 页结果区（标题/路径/命中块都在，不再替换目录树）",
+        ok("RAG 结果：卡片 = 标题 + 长摘要，不显示路径与命中正文（不再替换目录树）",
             panel.ragState === "done" && panel.ragRows.length === 1 &&
             panel.body.hasClass("qf-rag-body") && textOf(panel.body).indexOf("测试文章") >= 0 &&
-            textOf(panel.body).indexOf("命中片段：反向代理配置示例") >= 0 && textOf(panel.body).indexOf("小节 A") >= 0 &&
+            textOf(panel.body).indexOf("测试文章的长摘要：说清反向代理怎么配。") >= 0 &&
+            textOf(panel.body).indexOf("短摘要不该优先显示") < 0 &&
+            textOf(panel.body).indexOf("命中片段：反向代理配置示例") < 0 && textOf(panel.body).indexOf("小节 A") < 0 &&
+            textOf(panel.body).indexOf("测试目录/") < 0 &&
             textOf(panel.body).indexOf("命中 1 篇") >= 0,
             textOf(panel.body).slice(0, 140));
+        /* 卡片摘要取值：有长摘要用长摘要；没长摘要退短摘要；都没有就不出摘要行 */
+        const sumOf = (rel) => panel.ragCardSummary({ rel });
+        ok("RAG 卡片摘要：优先 AI_summary_long，缺失时退到 AI_summary_short，都没有返回空",
+            sumOf(ROOT + "/测试目录/测试文章/测试文章.md") === "测试文章的长摘要：说清反向代理怎么配。" &&
+            sumOf(ROOT + "/测试目录/测试文章/无长摘要.md") === "只有短摘要时退到短摘要" &&
+            sumOf(ROOT + "/测试目录/测试文章/不存在.md") === "",
+            JSON.stringify([sumOf(ROOT + "/测试目录/测试文章/测试文章.md"), sumOf(ROOT + "/测试目录/测试文章/无长摘要.md"), sumOf(ROOT + "/测试目录/测试文章/不存在.md")]));
         ok("RAG 结果卡片带 rel 数据集；标题行带「清空」按钮（没有「返回目录」）",
             panel.ragRows[0].el.dataset.rel === ROOT + "/测试目录/测试文章/测试文章.md" &&
             textOf(panel.body).indexOf("清空") >= 0 && textOf(panel.body).indexOf("返回目录") < 0,
             panel.ragRows[0].el.dataset.rel);
         /* 清空：回到引导态、输入框清空、RAG 按钮熄灭 */
         panel.clearResults();
-        ok("清空：回到引导态、清空输入框、RAG 按钮熄灭",
+        ok("清空：回到引导态、清空输入框；RAG 开关保持开启（清结果不关开关）",
             panel.ragState === "idle" && panel.ragQuery === "" && panel.ragInput.value === "" &&
-            panel.ragRows.length === 0 && !panel.ragBtn.hasClass("is-on") &&
+            panel.ragRows.length === 0 && panel.ragBtn.hasClass("is-on") &&
             textOf(panel.body).indexOf("输入一句自然语言问题") >= 0, "");
 
-        /* 再点一次 RAG 按钮 = 重跑当前问题 */
+        /* 4.19.0：RAG 按钮是开关（不是重跑按钮）；重跑交给回车 → submitQuestion() */
         panel.ragInput.value = "反向代理";
         await panel.runRagSearch();
         const beforeRe = panel.ragRows.length;
         panel.ragBtn.dispatch("click");
-        ok("RAG 按钮：结果出来后点一下 = 按当前输入重跑（loading 态跟着回来）", panel.ragState === "loading" && beforeRe === 1, "state=" + panel.ragState);
-        const secondRun = await new Promise((res) => setTimeout(() => res(panel.ragState), 30));
-        ok("重跑完成：结果区重新出卡片", secondRun === "done" && panel.ragRows.length === 1, "state=" + secondRun);
+        ok("RAG 开关：开着时点一下 → 关闭（ragEnabled=false、去实心、已有结果保留）",
+            fSettings.ragEnabled === false && !panel.ragBtn.hasClass("is-on") && beforeRe === 1 && panel.ragRows.length === 1 &&
+            panel.ragBtn.title.indexOf("已关闭") >= 0, "ragEnabled=" + fSettings.ragEnabled);
+        panel.ragBtn.dispatch("click");
+        ok("RAG 开关：关着时再点一下 → 开启（ragEnabled=true、绿色实心）",
+            fSettings.ragEnabled === true && panel.ragBtn.hasClass("is-on"), "ragEnabled=" + fSettings.ragEnabled);
+        const reP = panel.submitQuestion();
+        ok("回车（submitQuestion）：RAG 开着 → 重新检索（loading 态回来）", panel.ragState === "loading", "state=" + panel.ragState);
+        await reP;
+        ok("重跑完成：结果区重新出卡片", panel.ragState === "done" && panel.ragRows.length === 1, "state=" + panel.ragState);
 
         /* stale 提示 + 空结果 */
         fakePlugin.ragSearch = async (q) => ({ query: q, stale: true, results: [] });
@@ -3539,6 +3619,53 @@ function textOf(el) {
         ok("RAG 输入为空：只给引导提示、不报错（空态也带清空）",
             panel.ragState === "empty" && emptyRes === null &&
             textOf(panel.body).indexOf("先在输入框里输入一句自然语言问题") >= 0, "");
+        panel.clearResults();
+
+        /* ---- 4.15.0 手动重建：顶栏「重建RAG」按钮 + 脏提示；检索不再自动重建 ---- */
+        const okResult = async (q) => ({
+            query: q, stale: false, dirty: false,
+            results: [{ rel: ROOT + "/测试目录/测试文章/测试文章.md", name: "测试文章", score: 0.5, chunks: [] }],
+        });
+        fakePlugin.ragSearch = okResult;
+        fakePlugin._ragDirty = true;
+        panel.paintRagBar();
+        ok("有改动时顶栏「重建RAG」按钮亮描边（is-dirty）+ 提示文案",
+            panel.ragRebuildBtn.hasClass("is-dirty") && /改动/.test(panel.ragRebuildBtn.title),
+            panel.ragRebuildBtn.title);
+        fakePlugin._ragDirty = false;
+        panel.paintRagBar();
+        ok("没改动时「重建RAG」不亮描边、提示是手动重建",
+            !panel.ragRebuildBtn.hasClass("is-dirty") && /手动重建/.test(panel.ragRebuildBtn.title),
+            panel.ragRebuildBtn.title);
+
+        const b0 = fBuilt;
+        panel.ragInput.value = "";
+        panel.ragRebuildBtn.dispatch("click");
+        await new Promise((r) => setTimeout(r, 30));
+        ok("输入框为空时点「重建RAG」：调 buildRagIndex，结果区显示更新摘要（不回空态、不调检索）",
+            fBuilt === b0 + 1 && panel.ragState === "built" && panel.ragRows.length === 0 &&
+            textOf(panel.body).indexOf("RAG 索引已更新：1 篇 / 2 块（新算 2 块，复用 0 块）") >= 0 &&
+            textOf(panel.body).indexOf("不会在检索时自动重建") >= 0,
+            "state=" + panel.ragState + " / " + textOf(panel.body).slice(0, 120));
+
+        panel.ragInput.value = "重建后再查";
+        panel.ragRebuildBtn.dispatch("click");
+        await new Promise((r) => setTimeout(r, 30));
+        ok("输入框有词时点「重建RAG」：建完自动重跑这次检索并出结果",
+            fBuilt === b0 + 2 && panel.ragState === "done" && panel.ragRows.length === 1 && panel.ragQuery === "重建后再查",
+            "state=" + panel.ragState + " built=" + fBuilt);
+
+        fakePlugin.ragSearch = async (q) => ({
+            query: q, stale: false, dirty: true,
+            results: [{ rel: ROOT + "/测试目录/测试文章/测试文章.md", name: "测试文章", score: 0.5, chunks: [] }],
+        });
+        panel.ragInput.value = "有改动时查";
+        await panel.runRagSearch();
+        ok("索引有改动（dirty）：结果区提示「索引可能不是最新」+ 重建RAG 按钮（结果照常显示）",
+            panel.ragState === "done" && panel.ragRows.length === 1 &&
+            textOf(panel.body).indexOf("索引可能不是最新") >= 0 && textOf(panel.body).indexOf("重建RAG") >= 0,
+            textOf(panel.body).slice(0, 140));
+        fakePlugin.ragSearch = okResult;
         panel.clearResults();
 
         /* 面板齿轮按钮 → 设置弹窗（真实 lib 已注入 window/require 侧缓存） */
@@ -3643,6 +3770,1814 @@ function textOf(el) {
         } finally {
             if (oldGetBase === undefined) { try { delete vault.adapter.getBasePath; } catch (e) { } }
             else vault.adapter.getBasePath = oldGetBase;
+        }
+    }
+
+    /* ---- 24. 4.11.0：改名（文章 + 同名文件夹）+ 新建后跳主编辑区 ---- */
+    console.log("\n=== 24. 改名 / 新建后跳转 ===");
+    {
+        const P = FilesDiyPlugin;
+        const calls = [];
+        const fakeFM = { renameFile: async (t, to) => { calls.push({ from: t && t.path, to }); return t; } };
+        const noteItem = {
+            name: "旧名", path: ROOT + "/01运维/旧名/旧名.md", rel: ROOT + "/01运维/旧名/旧名.md",
+            dirRel: ROOT + "/01运维/旧名", file: { path: ROOT + "/01运维/旧名/旧名.md" },
+        };
+        const rekeyed = [];
+        const fp = new P.FinderPanel({
+            app: {
+                vault: {
+                    getAbstractFileByPath: (p) => {
+                        if (p === noteItem.dirRel) return { path: p, type: "folder" };
+                        if (p === noteItem.file.path) return noteItem.file;
+                        return null;
+                    },
+                },
+                fileManager: fakeFM,
+            },
+            plugin: { index: { markDirty() { }, items: [] }, settings: {}, rekeyMeta: (a, b) => rekeyed.push([a, b]) },
+            containerEl: harness.makeEl(),
+        });
+        fp.render = () => { };
+        const modal = fp.openRename(noteItem);
+        const mtext = textOf(modal.contentEl);
+        ok("改名弹窗：标题 / 当前路径 / 预填旧名字 / 同名目录说明",
+            /修改文章及其文件夹名字/.test(mtext) && mtext.indexOf(noteItem.path) >= 0 &&
+            modal.inputEl && modal.inputEl.value === "旧名" && /文章文件夹一起改/.test(mtext),
+            mtext.slice(0, 90));
+        modal.inputEl.value = "新名";
+        await modal.submit();
+        ok("同名目录：md 先改「新名.md」，再把文章文件夹改成「新名」",
+            calls.length === 2 &&
+            calls[0].from === noteItem.path && calls[0].to === ROOT + "/01运维/旧名/新名.md" &&
+            calls[1].from === ROOT + "/01运维/旧名" && calls[1].to === ROOT + "/01运维/新名",
+            JSON.stringify(calls));
+        ok("改名后通知插件挪元数据 key（旧路径 → 新路径）",
+            rekeyed.length === 1 && rekeyed[0][0] === noteItem.path && rekeyed[0][1] === ROOT + "/01运维/新名/新名.md",
+            JSON.stringify(rekeyed));
+
+        calls.length = 0; rekeyed.length = 0;
+        const modal2 = fp.openRename(noteItem);
+        modal2.inputEl.value = "a/b:c";
+        await modal2.submit();
+        ok("改名会清洗非法字符（/ : → 空格）",
+            calls.length === 2 && calls[0].to === ROOT + "/01运维/旧名/a b c.md",
+            JSON.stringify(calls));
+
+        calls.length = 0;
+        const modal3 = fp.openRename(noteItem);
+        modal3.inputEl.value = "   ";
+        await modal3.submit();
+        ok("空名字被拦下（不调 renameFile，错误提示留在弹窗里）",
+            calls.length === 0 && /先写个新名字/.test(modal3.errEl.textContent), modal3.errEl && modal3.errEl.textContent);
+
+        calls.length = 0; rekeyed.length = 0;
+        const odd = {
+            name: "文章", path: ROOT + "/01运维/共享/文章.md", rel: ROOT + "/01运维/共享/文章.md",
+            dirRel: ROOT + "/01运维/共享", file: { path: ROOT + "/01运维/共享/文章.md" },
+        };
+        const fpOdd = new P.FinderPanel({
+            app: { vault: { getAbstractFileByPath: (p) => (p === odd.file.path ? odd.file : null) }, fileManager: fakeFM },
+            plugin: { index: { markDirty() { }, items: [] }, settings: {}, rekeyMeta: (a, b) => rekeyed.push([a, b]) },
+            containerEl: harness.makeEl(),
+        });
+        fpOdd.render = () => { };
+        const modalOdd = fpOdd.openRename(odd);
+        ok("异名 / 共享目录：说明只改 md 不改目录",
+            /只改 md 文件名/.test(textOf(modalOdd.contentEl)), textOf(modalOdd.contentEl).slice(0, 90));
+        modalOdd.inputEl.value = "新文章";
+        await modalOdd.submit();
+        ok("异名 / 共享目录：只调一次 renameFile（只改 md）",
+            calls.length === 1 && calls[0].to === ROOT + "/01运维/共享/新文章.md" &&
+            rekeyed[0] && rekeyed[0][1] === ROOT + "/01运维/共享/新文章.md",
+            JSON.stringify(calls));
+
+        /* 4.14.0：目录名和笔记名对不上，但目录里只有这一篇（独有文章文件夹）→ 文件夹也跟着改 */
+        calls.length = 0; rekeyed.length = 0;
+        const driftItem = {
+            name: "旧标题", path: ROOT + "/01运维/没改的文件夹/旧标题.md", rel: ROOT + "/01运维/没改的文件夹/旧标题.md",
+            dirRel: ROOT + "/01运维/没改的文件夹", file: { path: ROOT + "/01运维/没改的文件夹/旧标题.md" },
+        };
+        const driftFolder = {
+            path: driftItem.dirRel, type: "folder",
+            children: [driftItem.file, { path: driftItem.dirRel + "/files", type: "folder" }],
+        };
+        const fpDrift = new P.FinderPanel({
+            app: {
+                vault: {
+                    getAbstractFileByPath: (p) => (p === driftItem.file.path ? driftItem.file : (p === driftItem.dirRel ? driftFolder : null)),
+                },
+                fileManager: fakeFM,
+            },
+            plugin: { index: { markDirty() { }, items: [] }, settings: {}, rekeyMeta: (a, b) => rekeyed.push([a, b]) },
+            containerEl: harness.makeEl(),
+        });
+        fpDrift.render = () => { };
+        const modalDrift = fpDrift.openRename(driftItem);
+        ok("独有文章文件夹（目录名与笔记名漂移）：弹窗说明会连文件夹一起改",
+            /修改文章及其文件夹名字/.test(textOf(modalDrift.contentEl)) && /文章文件夹一起改/.test(textOf(modalDrift.contentEl)),
+            textOf(modalDrift.contentEl).slice(0, 90));
+        modalDrift.inputEl.value = "新标题";
+        await modalDrift.submit();
+        ok("独有文章文件夹（目录漂移）：md 先改「新标题.md」，再把文件夹改成「新标题」",
+            calls.length === 2 &&
+            calls[0].from === driftItem.path && calls[0].to === ROOT + "/01运维/没改的文件夹/新标题.md" &&
+            calls[1].from === ROOT + "/01运维/没改的文件夹" && calls[1].to === ROOT + "/01运维/新标题" &&
+            rekeyed[0] && rekeyed[0][1] === ROOT + "/01运维/新标题/新标题.md",
+            JSON.stringify(calls));
+
+        /* 漂移纠正：md 名字没变，直接回车 = 只把文件夹对齐成 md 当前名字 */
+        calls.length = 0; rekeyed.length = 0;
+        const modalAlign = fpDrift.openRename(driftItem);
+        await modalAlign.submit();
+        ok("目录漂移只对齐文件夹：名字没变也放行，只调一次 renameFile（文件夹改成 md 当前名字）",
+            calls.length === 1 && calls[0].from === ROOT + "/01运维/没改的文件夹" && calls[0].to === ROOT + "/01运维/旧标题" &&
+            rekeyed[0] && rekeyed[0][1] === ROOT + "/01运维/旧标题/旧标题.md",
+            JSON.stringify(calls));
+
+        /* 目录里还有别的笔记（共享目录）：即便目录名 ≠ 笔记名也只改 md，不动文件夹 */
+        calls.length = 0; rekeyed.length = 0;
+        const sharedItem = {
+            name: "甲", path: ROOT + "/01运维/共享2/甲.md", rel: ROOT + "/01运维/共享2/甲.md",
+            dirRel: ROOT + "/01运维/共享2", file: { path: ROOT + "/01运维/共享2/甲.md" },
+        };
+        const sharedFolder = {
+            path: sharedItem.dirRel, type: "folder",
+            children: [sharedItem.file, { path: ROOT + "/01运维/共享2/乙.md", type: "file" }, { path: sharedItem.dirRel + "/files", type: "folder" }],
+        };
+        const fpShared = new P.FinderPanel({
+            app: { vault: { getAbstractFileByPath: (p) => (p === sharedItem.file.path ? sharedItem.file : (p === sharedItem.dirRel ? sharedFolder : null)) }, fileManager: fakeFM },
+            plugin: { index: { markDirty() { }, items: [] }, settings: {}, rekeyMeta: (a, b) => rekeyed.push([a, b]) },
+            containerEl: harness.makeEl(),
+        });
+        fpShared.render = () => { };
+        const modalShared = fpShared.openRename(sharedItem);
+        ok("共享目录（还有另一篇笔记）：说明只改 md 不改目录", /只改 md 文件名/.test(textOf(modalShared.contentEl)), textOf(modalShared.contentEl).slice(0, 90));
+        modalShared.inputEl.value = "丙";
+        await modalShared.submit();
+        ok("共享目录：只调一次 renameFile（只改 md，目录不动）",
+            calls.length === 1 && calls[0].to === ROOT + "/01运维/共享2/丙.md", JSON.stringify(calls));
+
+        /* 新建后跳主编辑区：左侧栏还开着面板时，不能把新标签开进侧栏 */
+        const rm = { main: true };
+        const sidebar = { path: "side", openFile: async () => { }, view: { getViewType: () => "files-diy" }, getRoot: () => ({ side: true }) };
+        const mainLeaf = { path: "main1", view: { getViewType: () => "markdown" }, pinned: false, getRoot: () => rm };
+        const opened = [];
+        mainLeaf.openFile = async (f, o) => { opened.push("openFile:" + (f && f.path) + ":" + (o && o.active)); };
+        const ws = {
+            rootSplit: rm,
+            activeLeaf: sidebar,
+            getLeaf: (mode) => { opened.push("getLeaf:" + mode); return mainLeaf; },
+            getLeavesOfType: (t) => (t === "markdown" ? [mainLeaf] : []),
+            getMostRecentLeaf: (root) => (root === ws.rootSplit ? mainLeaf : sidebar),
+            revealLeaf: () => { opened.push("reveal"); },
+            setActiveLeaf: () => { opened.push("active"); },
+        };
+        const target = { path: ROOT + "/01运维/新名/新名.md" };
+        const okOpen = P.openNoteInMainArea({ workspace: ws, vault: {} }, target);
+        await new Promise((r) => setTimeout(r, 0));
+        ok("已有主区 markdown 叶子：直接复用，不去 getLeaf 新开（不落侧栏）",
+            okOpen === true && opened.indexOf("getLeaf:true") < 0 &&
+            opened.indexOf("openFile:" + target.path + ":true") >= 0 && opened.indexOf("reveal") >= 0 && opened.indexOf("active") >= 0,
+            opened.join(" | "));
+
+        opened.length = 0;
+        const newMain = { path: "main2", view: { getViewType: () => "markdown" }, getRoot: () => rm };
+        newMain.openFile = async () => { opened.push("openNew"); };
+        const ws2 = {
+            rootSplit: rm,
+            activeLeaf: sidebar,
+            getLeaf: (mode) => { opened.push("getLeaf:" + mode); return newMain; },
+            getLeavesOfType: () => [],
+            revealLeaf: () => { opened.push("reveal"); },
+            setActiveLeaf: () => { opened.push("active"); },
+        };
+        P.openNoteInMainArea({ workspace: ws2 }, target);
+        await new Promise((r) => setTimeout(r, 0));
+        ok("主区没有 markdown 叶子：getLeaf(true) 在主区新开标签页再打开",
+            opened.indexOf("getLeaf:true") >= 0 && opened.indexOf("openNew") >= 0,
+            opened.join(" | "));
+
+        /* createNoteAt 建完就走 openNoteInMainArea（不是 getLeaf("tab")） */
+        const logCreate = [];
+        const bakCreate = vault.create, bakCreateFolder = vault.createFolder, bakGet = vault.getAbstractFileByPath;
+        const bakA = workspace.activeLeaf, bakRoot = workspace.rootSplit, bakGetLeaf = workspace.getLeaf;
+        const bakReveal = workspace.revealLeaf, bakSet = workspace.setActiveLeaf;
+        const bakGLT = workspace.getLeavesOfType, bakGMR = workspace.getMostRecentLeaf;
+        const rmC = { main: true };
+        const editLeaf = { path: "mainC", view: { getViewType: () => "markdown" }, getRoot: () => rmC };
+        editLeaf.openFile = async (f, o) => { logCreate.push("open:" + (f && f.path) + ":" + (o && o.active)); };
+        const newPathC = ROOT + "/01运维/新建跳转/新建跳转.md";
+        try {
+            vault.getAbstractFileByPath = (p) => (p === newPathC ? null : { path: p, type: "folder" });
+            vault.createFolder = async () => { };
+            vault.create = async (p) => { logCreate.push("create:" + p); return { path: p }; };
+            workspace.activeLeaf = sidebar;
+            workspace.rootSplit = rmC;
+            workspace.getLeavesOfType = (t) => (t === "markdown" ? [editLeaf] : []);
+            workspace.getMostRecentLeaf = () => editLeaf;
+            workspace.getLeaf = (mode) => { logCreate.push("getLeaf:" + mode); return editLeaf; };
+            workspace.revealLeaf = () => { logCreate.push("reveal"); };
+            workspace.setActiveLeaf = () => { logCreate.push("active"); };
+            const madePath = await panel.createNoteAt(ROOT + "/01运维", "新建跳转");
+            await new Promise((r) => setTimeout(r, 0));
+            ok("createNoteAt 建完立刻在主编辑区打开新笔记（复用主区 markdown 叶子，不 getLeaf(\"tab\")）",
+                madePath === newPathC &&
+                logCreate.indexOf("open:" + newPathC + ":true") >= 0 &&
+                logCreate.indexOf("getLeaf:tab") < 0 && logCreate.indexOf("getLeaf:true") < 0 &&
+                logCreate.indexOf("reveal") >= 0 && logCreate.indexOf("active") >= 0,
+                logCreate.join(" | "));
+        } finally {
+            vault.create = bakCreate; vault.createFolder = bakCreateFolder; vault.getAbstractFileByPath = bakGet;
+            workspace.activeLeaf = bakA; workspace.rootSplit = bakRoot; workspace.getLeaf = bakGetLeaf;
+            workspace.revealLeaf = bakReveal; workspace.setActiveLeaf = bakSet;
+            workspace.getLeavesOfType = bakGLT; workspace.getMostRecentLeaf = bakGMR;
+        }
+    }
+
+    console.log("\n=== 25. 顶栏面包屑点击改道到 files-diy ===");
+    {
+        const CAP = "xyblue135-files-diy-view";
+        ok("onload 在 document 捕获阶段注册了 click 监听",
+            (plugin._domEvents || []).some((e) => e.el === global.document && e.type === "click" &&
+                (e.opts === true || (e.opts && e.opts.capture === true))),
+            JSON.stringify((plugin._domEvents || []).map((e) => e.type + "/" + String((e.opts && e.opts.capture) || e.opts))));
+
+        /* 挑一篇真实存在的深层笔记（目录至少 5 层：白名单根 / 分类 / 子类 / 文章目录） */
+        const deep = index.items.find((it) => it.dirRel.split("/").length >= 5) || index.items[0];
+        const parts = deep.dirRel.split("/");
+        const fileObj = { path: deep.path, extension: "md", parent: { path: deep.dirRel } };
+        const segsParent = harness.makeEl();
+        const segs = parts.map((p, i) => {
+            if (i) segsParent.createSpan({ cls: "view-header-breadcrumb-separator", text: "/" });
+            return segsParent.createSpan({ cls: "view-header-breadcrumb", text: p });
+        });
+        const mkEvt = (target) => ({
+            target, button: 0, defaultPrevented: false, _prevented: false, _stopped: false,
+            preventDefault() { this._prevented = true; },
+            stopImmediatePropagation() { this._stopped = true; },
+            stopPropagation() { this._stopped = true; },
+        });
+        const bakGF = workspace.getActiveFile;
+        const bakGLT = workspace.getLeavesOfType;
+        const bakReveal = workspace.revealLeaf;
+        const revealed = [];
+        workspace.getActiveFile = () => fileObj;
+        workspace.getLeavesOfType = (t) => (t === CAP ? [leaf] : []);
+        workspace.revealLeaf = (lf) => { revealed.push(lf); };
+        try {
+            /* 25a. 点最后一段（文章所在的同名/文章目录）→ 不跳原生，在面板里定位到这篇 */
+            panel.input.value = "@缺元";
+            panel.render();
+            ok("前置：面板筛选态下树是剪过的", !!panel.filter);
+            const evt = mkEvt(segs[parts.length - 1]);
+            const handled = plugin.handleHeaderBreadcrumbClick(evt);
+            ok("点面包屑被截胡（preventDefault + stopImmediatePropagation）",
+                handled === true && evt._prevented && evt._stopped, "handled=" + handled);
+            const actRow = panel.rows[panel.active];
+            ok("定位到当前文章行并高亮（is-active + is-located 闪烁标记）",
+                !!actRow && actRow.kind === "note" && actRow.node.item.path === deep.path &&
+                actRow.el.hasClass("is-active") && actRow.el.hasClass("is-located"),
+                actRow ? actRow.kind + ":" + (actRow.node.item ? actRow.node.item.path : actRow.node.relPath) : "无");
+            ok("定位前清掉搜索条件，回到完整目录树", !String(panel.input.value || "").trim() && !panel.filter);
+            ok("祖先目录全部展开（目标行能出现在 rows 里）",
+                panel.isExpanded(parts.slice(0, parts.length - 1).join("/")));
+            ok("切到左侧栏 files-diy 标签页（revealLeaf）", revealed.indexOf(leaf) >= 0);
+
+            /* 25b. 点更上一级目录段 → 选中那个目录行，并且把到文章之间的目录也展开 */
+            const upIdx = parts.length - 2;
+            const upDir = parts.slice(0, upIdx + 1).join("/");
+            const evt2 = mkEvt(segs[upIdx]);
+            const handled2 = plugin.handleHeaderBreadcrumbClick(evt2);
+            const row2 = panel.rows[panel.active];
+            ok("点上一级面包屑：选中该目录行，且展开到当前文章",
+                handled2 === true && evt2._prevented && !!row2 && row2.kind === "folder" &&
+                row2.node.relPath === upDir && panel.isExpanded(upDir) &&
+                panel.isExpanded(parts.slice(0, parts.length - 1).join("/")),
+                row2 ? row2.kind + ":" + row2.node.relPath + " / " + upDir : "无");
+
+            /* 25c. 不在白名单里的文章：不拦，交回原生 */
+            const outside = { path: "0_代码/xx/yy/yy.md", extension: "md", parent: { path: "0_代码/xx/yy" } };
+            const outParent = harness.makeEl();
+            const outSegs = ["0_代码", "xx", "yy"].map((p) => outParent.createSpan({ cls: "view-header-breadcrumb", text: p }));
+            workspace.getActiveFile = () => outside;
+            const evt3 = mkEvt(outSegs[outSegs.length - 1]);
+            const handled3 = plugin.handleHeaderBreadcrumbClick(evt3);
+            ok("白名单外的文章点面包屑：不截胡，照旧走原生",
+                handled3 === false && !evt3._prevented && !evt3._stopped);
+            workspace.getActiveFile = () => fileObj;
+
+            /* 25d. 不是面包屑 / 段文字对不上：不拦 */
+            const other = harness.makeEl();
+            const evt4 = mkEvt(other);
+            ok("点别的元素：不截胡", plugin.handleHeaderBreadcrumbClick(evt4) === false && !evt4._prevented);
+            const seg0Text = segs[0].textContent;
+            segs[0].setText("对不上的名字");
+            const evt5 = mkEvt(segs[parts.length - 1]);
+            ok("面包屑段文字和文章目录对不上：不截胡",
+                plugin.handleHeaderBreadcrumbClick(evt5) === false && !evt5._prevented);
+            segs[0].setText(seg0Text);
+
+            /* 25e. 面板没开着：先 activateView 打开（或复用其叶子）再定位 */
+            panel.input.value = "@缺元";
+            panel.render();
+            workspace.getLeavesOfType = () => [];
+            let activated = 0;
+            const bakActivate = plugin.activateView;
+            plugin.activateView = async () => { activated += 1; return leaf; };
+            try {
+                const evt6 = mkEvt(segs[parts.length - 1]);
+                const handled6 = plugin.handleHeaderBreadcrumbClick(evt6);
+                await new Promise((r) => setTimeout(r, 0));
+                const row6 = panel.rows[panel.active];
+                ok("面板没开时：调用 activateView 打开左侧栏再定位",
+                    handled6 === true && activated === 1 && !panel.filter &&
+                    !!row6 && row6.kind === "note" && row6.node.item.path === deep.path,
+                    "activated=" + activated);
+            } finally {
+                plugin.activateView = bakActivate;
+            }
+        } finally {
+            workspace.getActiveFile = bakGF;
+            workspace.getLeavesOfType = bakGLT;
+            workspace.revealLeaf = bakReveal;
+        }
+    }
+
+    /* ---- 26. 4.15.0：RAG 手动重建（检索不再自动重建 / 脏标记只认白名单） ---- */
+    console.log("\n=== 26. RAG 手动重建 ===");
+    {
+        const proto = Object.getPrototypeOf(plugin);
+        const rp = Object.create(proto);
+        rp.settings = { whitelist: [ROOT], ragBaseDir: "00-rag" };
+        ok("标脏范围：白名单 md / 它的 files/metadata.json 算相关；库外 md、附件、别的 json 不算",
+            rp.isRagRelevant({ path: ROOT + "/分类/文章/文章.md" }) === true &&
+            rp.isRagRelevant(ROOT + "/分类/文章/files/metadata.json") === true &&
+            rp.isRagRelevant({ path: "0_代码/x/x.md" }) === false &&
+            rp.isRagRelevant({ path: ROOT + "/分类/文章/files/a.png" }) === false &&
+            rp.isRagRelevant({ path: ROOT + "/分类/文章/files/other.json" }) === false &&
+            rp.isRagRelevant(null) === false, "");
+
+        let autoBuilt = 0, searchCalls = 0;
+        const fakeLib = { RagEngine: function Probe() { this.hasIndex = () => true; } };
+        const fakeEngine = {
+            index: null,
+            loadIndex() { this.index = { ok: true }; return this.index; },
+            async search(q) { searchCalls++; return { query: q, stale: false, results: [{ rel: ROOT + "/分类/文章/文章.md", name: "文章" }] }; },
+        };
+        const fp = Object.create(proto);
+        fp.settings = { ragSettings: null, ragBaseDir: "00-rag" };
+        fp._ragDirty = true;
+        fp.ragLib = async () => fakeLib;
+        fp.ragDirAbs = () => "/tmp/00-rag";
+        fp.openRagEngine = async () => fakeEngine;
+        fp.buildRagIndex = async () => { autoBuilt++; return {}; };
+        const r1 = await fp.ragSearch("反向代理怎么配");
+        ok("检索遇到脏标记也不自动重建（buildRagIndex 0 次），直接用现有索引并返回 dirty=true",
+            autoBuilt === 0 && searchCalls === 1 && !!r1 && r1.dirty === true && r1.results.length === 1,
+            JSON.stringify({ autoBuilt, searchCalls, dirty: r1 && r1.dirty }));
+        fp._ragDirty = false;
+        const r2 = await fp.ragSearch("再来一次");
+        ok("没改动时检索：dirty=false", !!r2 && r2.dirty === false, "dirty=" + (r2 && r2.dirty));
+        fp._ragDirty = true;
+        await fp.ragSearch("带 sync:true 也不建", { sync: true });
+        ok("即使传 sync:true，检索里也不会偷偷重建", autoBuilt === 0 && searchCalls === 3, "autoBuilt=" + autoBuilt + " calls=" + searchCalls);
+    }
+
+    /* ---- 27. 4.17.0：移除 updated 兼容 + 孤儿附件（格式校验 & 筛选） ---- */
+    console.log("\n=== 27. 孤儿附件 & 移除 updated 兼容 ===");
+    {
+        const P = FilesDiyPlugin;
+        ok("14 键里只有 created，没有 updated",
+            P.FORMAT_KEYS.indexOf("created") >= 0 && P.FORMAT_KEYS.indexOf("updated") < 0 &&
+            P.NOTE_TEMPLATE_KEYS.join("\n").indexOf("updated") < 0 &&
+            P.NOTE_TEMPLATE_KEYS.join("\n").indexOf("created:") >= 0, "");
+
+        /* 引用识别 */
+        const refText = [
+            '![[img1.png]]',
+            '![[sub/pic 3.png|alias]]',
+            '![x](files/pic%20space.png)',
+            '<img src="att.pdf">',
+            '[d](assets/doc.txt)',
+            '[[fig.PNG#sec|see]]',
+            '[ref]: files/ref.png',
+        ].join("\n");
+        const refs = P.attachmentRefsFromTexts([refText]);
+        ok("引用识别：wiki / 转义路径 / URL 编码 / html src / 引用式定义 / 大小写不敏感",
+            refs.has("img1.png") && refs.has("pic 3.png") && refs.has("pic space.png") &&
+            refs.has("att.pdf") && refs.has("doc.txt") && refs.has("fig.png") && refs.has("ref.png"),
+            [...refs].join(","));
+
+        /* 纯函数扫描 */
+        const files = [
+            { path: "R/A/a.md" },
+            { path: "R/A/files/img1.png", stat: { size: 100 } },
+            { path: "R/A/files/img2.png", stat: { size: 2048 } },
+            { path: "R/A/files/sub/pic 3.png", stat: { size: 10 } },
+            { path: "R/A/files/att.pdf" },
+            { path: "R/A/files/doc.txt" },
+            { path: "R/A/files/fig.PNG" },
+            { path: "R/A/files/ref.png" },
+            { path: "R/A/files/metadata.json" },
+            { path: "R/A/files/.hidden.png" },
+            { path: "R/B/b.md" },
+            { path: "R/B/files/orphan-b.png", stat: { size: 50 } },
+            { path: "R/B/files/linked.png" },
+            { path: "R/B/files/deep/nested.png", stat: { size: 30 } },
+            { path: "R/root.txt" },
+            { path: "Outside/files/x.png" },
+        ];
+        const scans = P.scanOrphansFromData(files, [refText, "![[linked.png]]"], ["R"]);
+        const orphanNames = scans.orphans.map((x) => x.name).sort();
+        ok("扫描：只认白名单内 files/，排除 metadata.json、隐藏文件、非 files 目录与库外文件",
+            orphanNames.join(",") === "img2.png,nested.png,orphan-b.png",
+            orphanNames.join(","));
+        ok("扫描：嵌套路径保留 relInFiles，并带大小，byDir 归到文章目录",
+            scans.orphans.some((x) => x.name === "nested.png" && x.relInFiles === "deep/nested.png" && x.size === 30) &&
+            scans.byDir.get("R/A").length === 1 && scans.byDir.get("R/B").length === 2,
+            JSON.stringify(scans.orphans.map((x) => [x.ownerDir, x.relInFiles, x.size])));
+        ok("扫描：被引用的附件不算孤儿（含被另一篇文章引用）",
+            !scans.orphans.some((x) => ["img1.png", "linked.png", "fig.PNG", "ref.png", "pic 3.png", "doc.txt", "att.pdf"].indexOf(x.name) >= 0),
+            "");
+
+        /* 插件 scanOrphans：把孤儿挂到对应笔记 */
+        const proto = Object.getPrototypeOf(plugin);
+        const rp = Object.create(proto);
+        const fakeVault = {
+            getMarkdownFiles: () => [{ path: "R/A/a.md" }, { path: "R/B/b.md" }],
+            getFiles: () => files,
+            cachedRead: async (f) => (f.path === "R/A/a.md" ? refText : "![[linked.png]]"),
+        };
+        rp.settings = { whitelist: ["R"] };
+        rp.app = { vault: fakeVault };
+        rp.index = {
+            ensure() { return this; },
+            items: [
+                { path: "R/A/a.md", rel: "R/A/a.md", name: "a", dirRel: "R/A" },
+                { path: "R/B/b.md", rel: "R/B/b.md", name: "b", dirRel: "R/B" },
+            ],
+        };
+        rp.orphanCache = null;
+        rp._orphanPromise = null;
+        const oc = await rp.scanOrphans();
+        ok("scanOrphans 把孤儿按文章目录挂到 byNote（没孤儿的笔记不挂）",
+            oc.count === 3 &&
+            oc.byNote.get("R/A/a.md").map((x) => x.name).join(",") === "img2.png" &&
+            oc.byNote.get("R/B/b.md").map((x) => x.name).sort().join(",") === "nested.png,orphan-b.png",
+            JSON.stringify([...oc.byNote.keys()]));
+
+        /* 筛选 @孤儿附件 */
+        const parsed = index.parseQuery("@孤儿附件");
+        ok("@孤儿附件 解析成 orphan flag（@孤儿 / @orphan 同义）",
+            parsed.flags.length === 1 && parsed.flags[0].type === "orphan" &&
+            index.parseQuery("@孤儿").flags[0].type === "orphan" &&
+            index.parseQuery("@orphan").flags[0].type === "orphan", JSON.stringify(parsed.flags));
+        const bakCache = plugin.orphanCache;
+        plugin.orphanCache = oc;
+        try {
+            ok("matchFlags: @孤儿附件 命中带孤儿的笔记、放过干净的",
+                index.matchFlags({ path: "R/A/a.md" }, parsed.flags) === true &&
+                index.matchFlags({ path: "R/C/c.md" }, parsed.flags) === false, "");
+            ok("orphansOf 返回该笔记的孤儿列表，别的路径为 null",
+                (index.orphansOf({ path: "R/A/a.md" }) || []).length === 1 &&
+                index.orphansOf({ path: "R/C/c.md" }) === null, "");
+        } finally {
+            plugin.orphanCache = bakCache;
+        }
+        const chip = panel.chips.find((c) => c.token === "@孤儿附件");
+        ok("命令条结构组里有「孤儿附件」按钮",
+            !!chip && chip.el.textContent === "孤儿附件" &&
+            P.PRESET_GROUPS[0].items.some((p) => p.token === "@孤儿附件" && p.label === "孤儿附件"));
+        ok("结构组 6 项、内容组 5 项",
+            P.PRESET_GROUPS[0].items.length === 6 && P.PRESET_GROUPS[1].items.length === 5);
+
+        /* 格式校验报告里的孤儿段 */
+        const orRep = rp.buildOrphanReport(oc);
+        ok("报告孤儿段：按笔记列出、计数正确",
+            orRep.status === "done" && orRep.count === 3 && orRep.notes === 2 &&
+            orRep.rows.length === 2 && orRep.rows.every((r) => r.files.length > 0),
+            JSON.stringify({ c: orRep.count, n: orRep.notes }));
+        const modal = new P.FormatReportModal(app, {
+            rows: [], totals: { missing: 0, empty: 0, fail: 0, warn: 0, unknown: 0 },
+            bad: 0, scanned: 2, orphan: orRep,
+        });
+        modal.open();
+        const mtext = textOf(modal.contentEl);
+        ok("格式校验弹窗列出「孤儿附件」段与文件名",
+            mtext.indexOf("孤儿附件") >= 0 && mtext.indexOf("img2.png") >= 0 && mtext.indexOf("orphan-b.png") >= 0 &&
+            /孤儿附件:/.test(modal.reportText()), mtext.slice(0, 120));
+        ok("孤儿段带 .qf-report-orphan-list 样式类",
+            modal.contentEl.children.some((c) => c.hasClass && c.hasClass("qf-report-orphan-list")), "");
+        modal.close();
+    }
+
+    /* ---- 28. 4.18.0：AI 问答（本地 Ollama 接口） ---- */
+    console.log("\n=== 28. AI 问答（本地 Ollama） ===");
+    {
+        const P = FilesDiyPlugin;
+        const S = P.DEFAULT_SETTINGS;
+        ok("默认设置带齐 AI 问答项：地址 / 模型 / 思考关 / num_ctx 8192 / 回答 700 / 参考 5 篇 / 5000 字",
+            S.aiBaseUrl === "http://127.0.0.1:11434" && S.aiModel === "qwen3:8b" && S.aiThink === false &&
+            S.aiNumCtx === 8192 && S.aiMaxTokens === 700 && S.aiContextNotes === 5 && S.aiContextChars === 5000,
+            JSON.stringify({ u: S.aiBaseUrl, m: S.aiModel, t: S.aiThink, c: S.aiNumCtx, mt: S.aiMaxTokens, n: S.aiContextNotes, ch: S.aiContextChars }));
+
+        /* loadSettings：旧 data.json 没这些键 -> 自动补默认；脏值归一 */
+        try {
+            const pLoad = new P(app, { dir: "plugins/00_xyblue135-files-diy" });
+            pLoad._data = { whitelist: [ROOT], aiBaseUrl: "http://127.0.0.1:11434///", aiNumCtx: 999999, aiThink: "true", aiModel: "   " };
+            await pLoad.loadSettings();
+            const st = pLoad.settings;
+            ok("loadSettings：AI 项缺省补齐 + 脏值归一（去尾斜杠 / num_ctx 封顶 / aiThink 字符串转布尔 / 空模型回默认）",
+                st.aiBaseUrl === "http://127.0.0.1:11434" && st.aiNumCtx === 131072 && st.aiThink === true &&
+                st.aiModel === "qwen3:8b" && st.aiMaxTokens === 700 && st.aiContextNotes === 5 && st.aiContextChars === 5000,
+                JSON.stringify({ u: st.aiBaseUrl, c: st.aiNumCtx, t: st.aiThink, m: st.aiModel }));
+            const pLoad2 = new P(app, { dir: "plugins/00_xyblue135-files-diy" });
+            pLoad2._data = { whitelist: [ROOT] };
+            await pLoad2.loadSettings();
+            ok("loadSettings：全新配置也能直接拿到 AI 问答默认项",
+                pLoad2.settings.aiBaseUrl === "http://127.0.0.1:11434" && pLoad2.settings.aiModel === "qwen3:8b" &&
+                pLoad2.settings.aiThink === false, "");
+        } catch (e) {
+            ok("loadSettings AI 项（抛错）", false, String((e && e.message) || e));
+        }
+
+        /* normalizeAiSettings */
+        const na = P.normalizeAiSettings({ aiBaseUrl: "http://192.168.1.5:11434/", aiModel: " qwen3-vl:4b ", aiThink: 1,
+            aiNumCtx: 100, aiMaxTokens: 99999, aiContextNotes: 0, aiContextChars: 999999 });
+        ok("normalizeAiSettings：去尾斜杠、trim 模型名、各项夹到合法区间",
+            na.baseUrl === "http://192.168.1.5:11434" && na.model === "qwen3-vl:4b" && na.think === true &&
+            na.numCtx === 1024 && na.maxTokens === 4096 && na.contextNotes === 1 && na.contextChars === 40000,
+            JSON.stringify(na));
+        const nb = P.normalizeAiSettings({ aiBaseUrl: "ftp://bad", aiModel: "", aiNumCtx: "abc", aiMaxTokens: "x", aiContextNotes: "", aiContextChars: null, aiThink: 0 });
+        ok("normalizeAiSettings：非法 / 空值全部回默认",
+            nb.baseUrl === "http://127.0.0.1:11434" && nb.model === "qwen3:8b" && nb.think === false &&
+            nb.numCtx === 8192 && nb.maxTokens === 700 && nb.contextNotes === 5 && nb.contextChars === 5000,
+            JSON.stringify(nb));
+
+        ok("aiContextCharBudget：片段字数按 num_ctx 封顶（默认 5000 原样；调大被压到 num_ctx×1.2）",
+            P.aiContextCharBudget({ numCtx: 8192, contextChars: 5000 }) === 5000 &&
+            P.aiContextCharBudget({ numCtx: 8192, contextChars: 40000 }) === 9830 &&
+            P.aiContextCharBudget({ numCtx: 4096, contextChars: 40000 }) === 4915 &&
+            P.aiContextCharBudget(null) === 5000,
+            [P.aiContextCharBudget({ numCtx: 8192, contextChars: 40000 }), P.aiContextCharBudget({ numCtx: 4096, contextChars: 40000 })].join(","));
+
+        /* buildAiContext */
+        const ragResults = [
+            { rel: "R/A/a.md", name: "A文章", chunks: [
+                { kind: "meta", heading: "元数据", text: "标签：网络、代理" },
+                { kind: "body", heading: "小节 甲", text: "反向代理要配 proxy_pass；监听 443。" },
+            ] },
+            { rel: "R/B/b.md", name: "B文章", chunks: [] },
+            { rel: "R/C/c.md", name: "C文章", chunks: [{ kind: "body", heading: "", text: "C 的正文片段" }] },
+            { rel: "R/D/d.md", name: "D文章", chunks: [{ kind: "body", heading: "小节 乙", text: "D 的正文片段" }] },
+        ];
+        const ctx = P.buildAiContext(ragResults, { maxNotes: 2, maxChars: 5000 });
+        ok("buildAiContext：按 results 顺序编号 [1][2]，没片段的 B 不占号、超出篇数的不收",
+            ctx.notes.length === 2 && ctx.notes[0].n === 1 && ctx.notes[0].name === "A文章" && ctx.notes[1].n === 2 &&
+            ctx.notes[1].rel === "R/C/c.md" && ctx.truncated === true, JSON.stringify(ctx.notes.map((x) => [x.n, x.name])));
+        ok("buildAiContext：片段含元数据块、正文块带【小节】标题；同篇多块用 … 连接",
+            ctx.notes[0].text.indexOf("标签：网络、代理") >= 0 && ctx.notes[0].text.indexOf("【小节 甲】\n反向代理要配 proxy_pass") >= 0 &&
+            ctx.notes[0].text.indexOf("…") >= 0 && ctx.notes[1].text === "C 的正文片段", ctx.notes[0].text);
+        ok("buildAiContext：拼接文本每篇一段「[n] 《名字》」+ 字数统计",
+            ctx.text.indexOf("[1] 《A文章》\n") === 0 && ctx.text.indexOf("[2] 《C文章》\n") > 0 && ctx.chars === ctx.notes[0].text.length + ctx.notes[1].text.length,
+            ctx.text.slice(0, 60));
+        const longResults = [
+            { rel: "R/L/l.md", name: "长文", chunks: [{ kind: "body", heading: "", text: "长".repeat(300) }] },
+            { rel: "R/M/m.md", name: "后面的", chunks: [{ kind: "body", heading: "", text: "不该被收进来" }] },
+        ];
+        const ctxT = P.buildAiContext(longResults, { maxNotes: 5, maxChars: 200 });
+        ok("buildAiContext：字数上限截断——保留前缀 + …（截断），truncated=true，后面不再收",
+            ctxT.notes.length === 1 && ctxT.truncated === true && /…（截断）$/.test(ctxT.notes[0].text) &&
+            ctxT.notes[0].text.length === 200 + "…（截断）".length && ctxT.notes[0].text.indexOf("长".repeat(201)) < 0,
+            String(ctxT.notes[0].text.length));
+        const ctxAll = P.buildAiContext(ragResults, { maxNotes: 5, maxChars: 5000 });
+        ok("buildAiContext：上限够大时收到全部有片段的 3 篇，truncated=false（B 跳过）",
+            ctxAll.notes.length === 3 && ctxAll.truncated === false && ctxAll.notes.map((x) => x.n).join(",") === "1,2,3" &&
+            ctxAll.notes[2].rel === "R/D/d.md" && ctxAll.notes[2].text.indexOf("【小节 乙】") >= 0, JSON.stringify(ctxAll.notes.map((x) => x.name)));
+        ok("buildAiContext：空结果返回空片段", P.buildAiContext([], {}).notes.length === 0 && P.buildAiContext(null).text === "", "");
+
+        /* buildAiMessages */
+        const msgs = P.buildAiMessages("反向代理怎么配？", ctx, {});
+        ok("buildAiMessages：system 规定只依据片段、标 [编号]、不要编造 + user 带片段与问题",
+            msgs.length === 2 && msgs[0].role === "system" && msgs[1].role === "user" &&
+            msgs[0].content.indexOf("笔记里没有找到相关内容") >= 0 && msgs[0].content.indexOf("不要编造") >= 0 &&
+            msgs[0].content.indexOf("[编号]") >= 0 &&
+            msgs[1].content.indexOf("【笔记片段】") === 0 && msgs[1].content.indexOf("[1] 《A文章》") > 0 &&
+            msgs[1].content.indexOf("【问题】\n反向代理怎么配？") > 0, msgs[1].content.slice(0, 80));
+
+        /* parseOllamaChat */
+        const pc = P.parseOllamaChat({ message: { role: "assistant", content: "先想想……好，答：[1] 配 proxy_pass。[1]", thinking: "先想想" },
+            prompt_eval_count: 120, eval_count: 30, total_duration: 3e9, load_duration: 5e8, eval_duration: 7e8 });
+        ok("parseOllamaChat：取 message.content 与 thinking 原文",
+            pc.answer === "先想想……好，答：[1] 配 proxy_pass。[1]" && pc.thinking === "先想想", pc.answer);
+        ok("parseOllamaChat：统计字段换算（prompt / eval token、总耗时与生成耗时毫秒）",
+            pc.stats.promptTokens === 120 && pc.stats.evalTokens === 30 && pc.stats.totalMs === 3000 &&
+            pc.stats.loadMs === 500 && pc.stats.evalMs === 700, JSON.stringify(pc.stats));
+        ok("parseOllamaChat：/api/generate 风格的 response 也兜底", P.parseOllamaChat({ response: "答句" }).answer === "答句", "");
+        const thinkTag = P.stripThinkTags("x" + String.fromCharCode(60) + "think>内部推理" + String.fromCharCode(60) + "/think>y");
+        ok("stripThinkTags：去掉模型写进正文的思考段，保留前后答句", thinkTag === "xy", thinkTag);
+
+        /* aiChatOllama：请求体 / 正常解析 / 404 缺模型 / 连不上 / 超时 */
+        const seen = [];
+        harness.__requestUrl = async (opts) => {
+            seen.push(opts);
+            return { status: 200, json: { message: { role: "assistant", content: "依据 [1]：先装 nginx。[1]" }, prompt_eval_count: 50, eval_count: 12, total_duration: 1.5e9 } };
+        };
+        try {
+            const cfg = P.normalizeAiSettings({ aiThink: false, aiNumCtx: 4096, aiMaxTokens: 222 });
+            const out = await P.aiChatOllama(cfg, msgs, { timeoutMs: 5000 });
+            const body = JSON.parse(seen[0].body);
+            ok("aiChatOllama：POST {baseUrl}/api/chat，带 model / messages / stream:false / think / options(num_ctx,num_predict)",
+                seen[0].url === "http://127.0.0.1:11434/api/chat" && seen[0].method === "POST" &&
+                body.model === "qwen3:8b" && Array.isArray(body.messages) && body.messages.length === 2 &&
+                body.stream === false && body.think === false &&
+                body.options.num_ctx === 4096 && body.options.num_predict === 222, JSON.stringify({ u: seen[0].url, o: body.options }));
+            ok("aiChatOllama：解析出回答与统计", out.answer === "依据 [1]：先装 nginx。[1]" && out.stats.evalTokens === 12, out.answer);
+        } catch (e) {
+            ok("aiChatOllama 正常路径", false, String((e && e.message) || e));
+        }
+        const cfgThink = P.normalizeAiSettings({ aiThink: true });
+        harness.__requestUrl = async (opts) => { seen.push(opts); return { status: 200, json: { message: { content: "答" } } }; };
+        await P.aiChatOllama(cfgThink, msgs, { timeoutMs: 5000 });
+        ok("aiChatOllama：aiThink 打开时请求体 think:true", JSON.parse(seen[seen.length - 1].body).think === true, "");
+
+        /* 404 缺模型 */
+        harness.__requestUrl = async () => ({ status: 404, json: { error: 'model "qwen9:99b" not found, try pulling it first' } });
+        let err404 = "";
+        try { await P.aiChatOllama(P.normalizeAiSettings({ aiModel: "qwen9:99b" }), msgs, { timeoutMs: 3000 }); } catch (e) { err404 = String((e && e.message) || e); }
+        ok("aiChatOllama：404 缺模型 -> 提示先 ollama pull",
+            /没有模型/.test(err404) && /qwen9:99b/.test(err404) && /ollama pull/.test(err404), err404);
+
+        /* 连不上 */
+        harness.__requestUrl = async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:11434"); };
+        let errConn = "";
+        try { await P.aiChatOllama(P.normalizeAiSettings({ aiBaseUrl: "http://127.0.0.1:11999" }), msgs, { timeoutMs: 3000 }); } catch (e) { errConn = String((e && e.message) || e); }
+        ok("aiChatOllama：连不上 -> 中文提示带地址与原始原因",
+            /连不上 Ollama/.test(errConn) && /127\.0\.0\.1:11999/.test(errConn) && /ECONNREFUSED/.test(errConn), errConn);
+
+        /* 超时 */
+        harness.__requestUrl = () => new Promise(() => { });
+        let errTO = "";
+        try { await P.aiChatOllama(P.normalizeAiSettings({}), msgs, { timeoutMs: 120 }); } catch (e) { errTO = String((e && e.message) || e); }
+        ok("aiChatOllama：超时 -> 明确说超时并给建议（关深度思考 / 调小回答上限）",
+            /超时/.test(errTO) && /深度思考/.test(errTO), errTO);
+        harness.__requestUrl = null;
+
+        /* 插件 aiAsk / aiTestConnection（借 prototype 起一个轻量实例） */
+        const proto = Object.getPrototypeOf(plugin);
+        const ap = Object.create(proto);
+        ap.settings = Object.assign({}, S, { aiBaseUrl: "http://127.0.0.1:11434/", aiModel: "qwen3:8b" });
+        let askSeen = null;
+        harness.__requestUrl = async (opts) => {
+            askSeen = opts;
+            return { status: 200, json: { message: { role: "assistant", content: "按 [1]，先看 A。" }, prompt_eval_count: 300, eval_count: 20, total_duration: 2e9, eval_duration: 5e8 } };
+        };
+        try {
+            const askRes = await ap.aiAsk("A 讲了什么？", { results: ragResults });
+            const askBody = JSON.parse(askSeen.body);
+            ok("plugin.aiAsk：拼片段 / 提示词后调 Ollama，返回 answer + sources(带编号) + model + 耗时 + stats",
+                askRes.answer === "按 [1]，先看 A。" && askRes.model === "qwen3:8b" && askRes.sources.length === 3 &&
+                askRes.sources[0].n === 1 && askRes.sources[0].name === "A文章" && askRes.sources[2].n === 3 &&
+                askRes.ms >= 0 && askRes.stats.promptTokens === 300 && askRes.stats.evalTokens === 20,
+                JSON.stringify({ a: askRes.answer, n: askRes.sources && askRes.sources.length, ms: askRes.ms }));
+            ok("plugin.aiAsk：发给模型的上下文含前 3 篇有片段的文章（B 跳过），问题在 user 消息里",
+                askBody.messages[1].content.indexOf("【问题】\nA 讲了什么？") > 0 &&
+                askBody.messages[1].content.indexOf("[1] 《A文章》") > 0 &&
+                askBody.messages[1].content.indexOf("[3] 《D文章》") > 0 &&
+                askBody.messages[1].content.indexOf("B文章") < 0, askSeen.url);
+
+            let noCtx = "";
+            try { await ap.aiAsk("q", { results: [{ rel: "R/B/b.md", name: "B", chunks: [] }] }); } catch (e) { noCtx = String((e && e.message) || e) + "|" + ((e && e.code) || ""); }
+            ok("plugin.aiAsk：命中文章都没有片段 -> 抛 NO_CONTEXT，不发请求",
+                /NO_CONTEXT/.test(noCtx) && (/没有可用/.test(noCtx) || /没有可以/.test(noCtx)), noCtx);
+
+            /* 思考吃光 token：content 空、thinking 非空 -> 明确提示 */
+            harness.__requestUrl = async () => ({ status: 200, json: { message: { role: "assistant", content: "", thinking: "先想想先想想" }, eval_count: 700 } });
+            let noAns = "";
+            try { await ap.aiAsk("A 讲了什么？", { results: ragResults }); } catch (e) { noAns = String((e && e.message) || e); }
+            ok("plugin.aiAsk：模型把 token 全花在思考上（content 空）-> 报错提示关深度思考 / 调大回答上限",
+                /都花在思考上/.test(noAns) && /深度思考/.test(noAns) && /700/.test(noAns), noAns);
+
+            /* aiTestConnection */
+            const calls = [];
+            harness.__requestUrl = async (opts) => {
+                calls.push(opts.url);
+                if (/\/api\/tags$/.test(opts.url)) return { status: 200, json: { models: [{ name: "qwen3:8b" }, { name: "qwen3-vl:4b" }] } };
+                if (/\/api\/version$/.test(opts.url)) return { status: 200, json: { version: "0.32.5" } };
+                return { status: 404, json: {} };
+            };
+            const tc = await ap.aiTestConnection();
+            ok("aiTestConnection：GET /api/tags + /api/version，报告版本、模型清单、当前模型是否已装",
+                tc.ok === true && tc.version === "0.32.5" && tc.models.join(",") === "qwen3:8b,qwen3-vl:4b" &&
+                tc.modelInstalled === true && calls.length === 2, JSON.stringify(tc));
+            ap.settings.aiModel = "llama9:1b";
+            const tc2 = await ap.aiTestConnection();
+            ok("aiTestConnection：当前模型不在本机列表 -> modelInstalled=false",
+                tc2.ok === true && tc2.modelInstalled === false, JSON.stringify({ m: tc2.models, cur: tc2.model }));
+            ap.settings.aiModel = "qwen3:8b";
+            harness.__requestUrl = async () => { throw new Error("ECONNREFUSED"); };
+            const tc3 = await ap.aiTestConnection();
+            ok("aiTestConnection：连不上返回 ok:false + 错误 + 地址",
+                tc3.ok === false && /ECONNREFUSED/.test(tc3.error) && tc3.baseUrl === "http://127.0.0.1:11434", JSON.stringify(tc3));
+        } finally {
+            harness.__requestUrl = null;
+        }
+
+        /* ---- 面板：AI 开关 + 检索 + 作答 + 编号 + 错误态 ---- */
+        let fSaved = 0, askCalls = 0;
+        const fSettings = { aiEnabled: false, ragSettings: null, whitelist: [ROOT], expandedDirs: [], recentNotes: [], recheckDays: 100, showFreshAll: true,
+            aiBaseUrl: S.aiBaseUrl, aiModel: S.aiModel, aiThink: false, aiNumCtx: S.aiNumCtx, aiMaxTokens: S.aiMaxTokens, aiContextNotes: S.aiContextNotes, aiContextChars: S.aiContextChars };
+        const askOut = {
+            answer: "先装 nginx，再配 proxy_pass。[1]", model: "qwen3:8b", ms: 1500, truncated: false, stats: { evalTokens: 40 },
+            sources: [{ n: 1, rel: ROOT + "/测试目录/测试文章/测试文章.md", name: "测试文章" }],
+        };
+        const fakePanelPlugin = {
+            app, settings: fSettings,
+            saveSettings: async () => { fSaved++; },
+            recordRecent: () => { },
+            metaOf: () => ({ AI_summary_long: "测试长摘要" }),
+            ragSearch: async (q) => ({
+                query: q, stale: false,
+                results: [
+                    { rel: ROOT + "/测试目录/测试文章/测试文章.md", name: "测试文章", score: 0.5, chunks: [{ idx: 0, kind: "body", heading: "小节 A", text: "命中片段：反向代理配置示例", score: 0.5 }] },
+                    { rel: ROOT + "/测试目录/无片段无.md", name: "无片段无", score: 0.4, chunks: [] },
+                ],
+            }),
+            aiAsk: async () => { askCalls++; return askOut; },
+        };
+        const p2 = new P.RagPanel({ app, plugin: fakePanelPlugin, containerEl: harness.makeEl(), compact: true });
+        p2.mount();
+        ok("AI 关闭时：引导文案仍是纯本地 RAG，输入框占位符不含 AI",
+            p2.aiState === "idle" && textOf(p2.body).indexOf("开始本地检索") >= 0 && /RAG 语义查找/.test(p2.ragInput.placeholder), "");
+        p2.toggleAi();
+        ok("AI 开启：aiEnabled=true 持久化、按钮点亮、占位符 / 提示带模型名；还没检索不触发 aiAsk",
+            fSettings.aiEnabled === true && p2.aiBtn.hasClass("is-on") && fSaved === 1 && askCalls === 0 &&
+            /Ollama（qwen3:8b）/.test(p2.ragInput.placeholder) && /qwen3:8b/.test(p2.aiBtn.title) && /已开启/.test(p2.aiBtn.title),
+            p2.ragInput.placeholder);
+
+        p2.ragInput.value = "反向代理怎么配";
+        await p2.runRagSearch();
+        ok("AI 开启 + 检索：先出检索卡片（带 [1] 编号、无片段的第二篇不编号），再出 AI 回答块",
+            askCalls === 1 && p2.ragState === "done" && p2.aiState === "done" &&
+            p2.ragRows.length === 2 &&
+            textOf(p2.ragRows[0].el).indexOf("[1] 测试文章") >= 0 &&
+            textOf(p2.ragRows[1].el).indexOf("[") < 0 &&
+            textOf(p2.body).indexOf("AI 回答") >= 0 && textOf(p2.body).indexOf("先装 nginx，再配 proxy_pass。[1]") >= 0 &&
+            textOf(p2.body).indexOf("qwen3:8b · 参考 1 篇") >= 0,
+            textOf(p2.body).slice(0, 200));
+        ok("AI 回答块带复制按钮、说明行；标题行是「AI 问答 · RAG 检索：」",
+            !!p2.aiAnswer && textOf(p2.body).indexOf("AI 问答 · RAG 检索：「反向代理怎么配」") >= 0 &&
+            textOf(p2.body).indexOf("点卡片可打开原文核对") >= 0 &&
+            p2.body.children.some((c) => c.hasClass && c.hasClass("qf-ai-answer")), "");
+        /* 4.22.0 耗时行：RAG 一段 + AI 一段，不算总时间；回答块标题行不再重复秒数 */
+        const timingOf = (panel) => {
+            const els = (panel.body.children || []).filter((c) => c.hasClass && c.hasClass("qf-rag-timing"));
+            return els.length === 1 ? textOf(els[0]) : ("(" + els.length + " 个)");
+        };
+        ok("耗时行（AI 开启 + 检索完成）：显示 RAG 耗时 + AI 主流程耗时（两段用 · 连接，无总时间）",
+            /^RAG \d+ (毫秒|秒) · AI 1\.5 秒$/.test(timingOf(p2)) && p2.ragMs >= 0 &&
+            textOf(p2.body).indexOf("总") < 0,
+            timingOf(p2));
+        ok("耗时行：回答块标题行不再塞秒数（AI 用时只在耗时行出现一次）",
+            (/qwen3:8b · 参考 1 篇/.test(textOf(p2.body))) && !/qwen3:8b · 参考 1 篇 · 1\.5 秒/.test(textOf(p2.body)),
+            timingOf(p2));
+
+        /* 已经有结果时开 / 关 AI */
+        const beforeAsk = askCalls;
+        p2.toggleAi();       // 关
+        ok("关掉 AI：回答块消失、卡片去掉 [1] 编号，检索结果保留",
+            fSettings.aiEnabled === false && p2.aiState === "idle" && askCalls === beforeAsk &&
+            textOf(p2.body).indexOf("AI 回答") < 0 && textOf(p2.ragRows[0].el).indexOf("[1]") < 0 &&
+            p2.ragRows.length === 2, textOf(p2.body).slice(0, 120));
+        ok("耗时行（AI 关着）：只剩 RAG 一段，没有 AI 那段",
+            /^RAG \d+ (毫秒|秒)$/.test(timingOf(p2)) && timingOf(p2).indexOf("AI") < 0, timingOf(p2));
+        p2.toggleAi();       // 再开：已有结果 -> 直接接着作答
+        if (p2._aiPromise) await p2._aiPromise;
+        ok("已有检索结果时重新打开 AI：立刻对当前结果作答，不重跑检索",
+            fSettings.aiEnabled === true && askCalls === beforeAsk + 1 && p2.aiState === "done" &&
+            textOf(p2.body).indexOf("先装 nginx，再配 proxy_pass。[1]") >= 0 &&
+            textOf(p2.ragRows[0].el).indexOf("[1] 测试文章") >= 0, "");
+
+        /* loading 态（aiAsk 挂起时） */
+        let resolveAsk = null;
+        const prevAsk = fakePanelPlugin.aiAsk;
+        fakePanelPlugin.aiAsk = () => new Promise((res) => { resolveAsk = res; });
+        p2.aiState = "idle";
+        const pendingSearch = p2.runRagSearch();
+        await new Promise((r) => setTimeout(r, 20));
+        ok("AI 作答中：卡片已经显示，回答块是 loading 态提示 + 模型名",
+            p2.ragState === "done" && p2.aiState === "loading" && p2.ragRows.length === 2 &&
+            textOf(p2.body).indexOf("正在阅读命中的笔记并作答") >= 0 &&
+            textOf(p2.body).indexOf("qwen3:8b") >= 0, textOf(p2.body).slice(0, 160));
+        ok("耗时行（AI 作答中）：RAG 那段已出，AI 那段写「作答中…」（还没到的不瞎填）",
+            /^RAG \d+ (毫秒|秒) · AI 作答中…$/.test(timingOf(p2)), timingOf(p2));
+        resolveAsk(askOut);
+        await pendingSearch;
+        ok("作答完成：loading 换成回答正文", p2.aiState === "done" && textOf(p2.body).indexOf("先装 nginx") >= 0, "");
+
+        /* 失败态：卡片照常显示 */
+        fakePanelPlugin.aiAsk = async () => { throw new Error("连不上 Ollama（http://127.0.0.1:11434）；确认 Ollama 正在运行"); };
+        await p2.runRagSearch();
+        ok("AI 失败：回答块显示失败原因 + 设置位置提示，RAG 卡片仍保留，AI 指示灯同时打红（is-bad、不再实心）",
+            p2.aiState === "error" && p2.ragState === "done" && p2.ragRows.length === 2 &&
+            textOf(p2.body).indexOf("AI 回答失败：连不上 Ollama") >= 0 &&
+            textOf(p2.body).indexOf("设置 → files-diy →「AI 问答（本地 Ollama）」") >= 0 &&
+            textOf(p2.ragRows[0].el).indexOf("[1] 测试文章") >= 0 &&
+            p2.aiHealthy === false && p2.aiBtn.hasClass("is-bad") && !p2.aiBtn.hasClass("is-on") &&
+            p2.ragHealthy === true && p2.ragBtn.hasClass("is-ok") && p2.ragBtn.hasClass("is-on"),
+            textOf(p2.body).slice(0, 180));
+        ok("耗时行（AI 失败）：RAG 耗时照常显示，AI 那段写「失败」",
+            /^RAG \d+ (毫秒|秒) · AI 失败$/.test(timingOf(p2)), timingOf(p2));
+
+        fakePanelPlugin.aiAsk = prevAsk;
+        p2.aiHealthy = true; p2.paintRagBar();     // 模拟 Ollama 恢复（真机上下一轮健康检测会自己做这件事）
+        /* 清空：AI 态也回 idle */
+        p2.clearResults();
+        ok("清空：aiState 回 idle、回答清掉、标题回「AI 问答（本地 Ollama · qwen3:8b）」",
+            p2.aiState === "idle" && p2.aiAnswer === "" && p2.aiMeta === null &&
+            textOf(p2.body).indexOf("AI 问答（本地 Ollama · qwen3:8b）") >= 0, "");
+        p2.destroy();
+    }
+
+    /* ---- 29. 4.19.0：顶栏三行 + RAG / AI 开关连通指示灯 + 纯 AI 回答 ---- */
+    console.log("\n=== 29. 顶栏三行 + 连通指示灯 + 纯 AI 回答 ===");
+    {
+        const P = FilesDiyPlugin;
+        const S = P.DEFAULT_SETTINGS;
+        ok("默认设置：ragEnabled 默认 true（RAG 开关默认开启）", S.ragEnabled === true, String(S.ragEnabled));
+        try {
+            const pA = new P(app, { dir: "plugins/00_xyblue135-files-diy" });
+            pA._data = { whitelist: [ROOT] };
+            await pA.loadSettings();
+            const pB = new P(app, { dir: "plugins/00_xyblue135-files-diy" });
+            pB._data = { whitelist: [ROOT], ragEnabled: false };
+            await pB.loadSettings();
+            ok("loadSettings：缺 ragEnabled 补 true；显式 false 保留",
+                pA.settings.ragEnabled === true && pB.settings.ragEnabled === false,
+                JSON.stringify({ a: pA.settings.ragEnabled, b: pB.settings.ragEnabled }));
+        } catch (e) {
+            ok("loadSettings ragEnabled", false, String((e && e.message) || e));
+        }
+
+        /* 纯 AI 提示词 + aiAsk plain */
+        const pm = P.buildAiMessagesPlain("什么是超线程？", {});
+        ok("buildAiMessagesPlain：system 说明没有笔记片段、凭知识答；user 就是问题本身",
+            pm.length === 2 && pm[0].role === "system" && pm[1].role === "user" && pm[1].content === "什么是超线程？" &&
+            pm[0].content.indexOf("没有提供任何笔记片段") >= 0 && pm[0].content.indexOf("【笔记片段】") < 0,
+            pm[0].content.slice(0, 40));
+
+        const proto = Object.getPrototypeOf(plugin);
+        const ap = Object.create(proto);
+        ap.app = app;       // ragDirAbs() 走 this.app.vault.adapter.getBasePath()
+        ap.settings = Object.assign({}, S, { aiBaseUrl: "http://127.0.0.1:11434", aiModel: "qwen3:8b" });
+        let plainSeen = null;
+        harness.__requestUrl = async (opts) => {
+            plainSeen = opts;
+            return { status: 200, json: { message: { role: "assistant", content: "超线程能让单核同时跑两个线程。" }, prompt_eval_count: 40, eval_count: 15 } };
+        };
+        try {
+            const pr = await ap.aiAsk("什么是超线程？", null, { plain: true });
+            const body = JSON.parse(plainSeen.body);
+            ok("plugin.aiAsk(plain)：不拼笔记片段，user 只有问题；返回 plain:true、sources 为空",
+                pr.plain === true && pr.sources.length === 0 && pr.answer.indexOf("超线程") >= 0 &&
+                body.messages.length === 2 && body.messages[1].content === "什么是超线程？" &&
+                body.messages[1].content.indexOf("【笔记片段】") < 0 &&
+                body.messages[0].content.indexOf("没有提供任何笔记片段") >= 0,
+                JSON.stringify({ p: pr.plain, s: pr.sources.length, u: String(body.messages[1].content).slice(0, 30) }));
+            const pr2 = await ap.aiAsk("问题", { plain: true });
+            ok("plugin.aiAsk：ragRes 上带 plain:true 也走纯 AI 路径", pr2.plain === true && String(JSON.parse(plainSeen.body).messages[1].content) === "问题", "");
+        } catch (e) {
+            ok("plugin.aiAsk(plain)（抛错）", false, String((e && e.message) || e));
+        } finally { harness.__requestUrl = null; }
+
+        /* ragHealth：真实 00-rag 目录能过；目录不对就报缺模型；只有模型没索引报 NO_INDEX */
+        const pather = require("path");
+        try {
+            vault.adapter.getBasePath = () => harness.VAULT_ROOT;
+            ap.settings.ragBaseDir = "00-rag";
+            const rh1 = await ap.ragHealth();
+            ap.settings.ragBaseDir = "no-such-dir-qf-xyz";
+            const rh2 = await ap.ragHealth();
+            ap.settings.ragBaseDir = "00-rag";
+            ok("plugin.ragHealth：真实 00-rag 就绪 ok:true；目录不对 → NO_MODEL 带缺失原因",
+                !!rh1 && rh1.ok === true && !!rh2 && rh2.ok === false && rh2.code === "NO_MODEL" && /缺少/.test(rh2.reason),
+                JSON.stringify({ ok1: rh1 && rh1.ok, c2: rh2 && rh2.code, r2: rh2 && rh2.reason }));
+        } catch (e) {
+            ok("plugin.ragHealth（抛错）", false, String((e && e.message) || e));
+        }
+        try {
+            const tmpBase = fs.mkdtempSync(pather.join(require("os").tmpdir(), "qf-raghealth-"));
+            const md = pather.join(tmpBase, "models", "bge-small-zh-v1.5");
+            fs.mkdirSync(pather.join(md, "onnx"), { recursive: true });
+            fs.mkdirSync(pather.join(tmpBase, "ort"), { recursive: true });
+            for (const f of [pather.join(md, "vocab.txt"), pather.join(md, "onnx", "model_quantized.onnx"),
+                pather.join(tmpBase, "ort", "ort.wasm.min.js"), pather.join(tmpBase, "ort", "ort-wasm-simd-threaded.mjs"),
+                pather.join(tmpBase, "ort", "ort-wasm-simd-threaded.wasm")]) fs.writeFileSync(f, "");
+            vault.adapter.getBasePath = () => tmpBase;
+            ap.settings.ragBaseDir = ".";
+            const rh3 = await ap.ragHealth();
+            fs.mkdirSync(pather.join(tmpBase, "index"), { recursive: true });
+            fs.writeFileSync(pather.join(tmpBase, "index", "manifest.json"), "{}");
+            fs.writeFileSync(pather.join(tmpBase, "index", "chunks.json"), "[]");
+            const rh4 = await ap.ragHealth();
+            fs.writeFileSync(pather.join(tmpBase, "index", "vectors.f32"), "");
+            const rh5 = await ap.ragHealth();
+            fs.rmSync(tmpBase, { recursive: true, force: true });
+            ap.settings.ragBaseDir = "00-rag";
+            ok("plugin.ragHealth：模型齐但索引缺 → NO_INDEX；只补两件还是 NO_INDEX；三件套齐 → ok:true",
+                !!rh3 && rh3.ok === false && rh3.code === "NO_INDEX" && /索引/.test(rh3.reason) &&
+                !!rh4 && rh4.ok === false && rh4.code === "NO_INDEX" &&
+                !!rh5 && rh5.ok === true,
+                JSON.stringify({ c3: rh3 && rh3.code, c4: rh4 && rh4.code, ok5: rh5 && rh5.ok }));
+        } catch (e) {
+            ok("plugin.ragHealth 索引分支（抛错）", false, String((e && e.message) || e));
+        }
+        delete vault.adapter.getBasePath;
+
+        /* aiHealth */
+        try {
+            harness.__requestUrl = async () => ({ status: 200, json: { models: [{ name: "qwen3:8b" }, { name: "qwen3-vl:4b" }] } });
+            const ah1 = await ap.aiHealth();
+            ap.settings.aiModel = "llama9:1b";
+            const ah2 = await ap.aiHealth();
+            harness.__requestUrl = async () => { throw new Error("connect ECONNREFUSED"); };
+            const ah3 = await ap.aiHealth();
+            ap.settings.aiModel = "qwen3:8b";
+            ok("plugin.aiHealth：/api/tags 有模型 → ok；模型没装 → NO_MODEL；连不上 → UNREACHABLE 带地址",
+                !!ah1 && ah1.ok === true && ah1.models.length === 2 &&
+                !!ah2 && ah2.ok === false && ah2.code === "NO_MODEL" && /llama9:1b/.test(ah2.reason) &&
+                !!ah3 && ah3.ok === false && ah3.code === "UNREACHABLE" && /连不上 Ollama/.test(ah3.reason) && /127\.0\.0\.1:11434/.test(ah3.reason),
+                JSON.stringify({ a1: ah1 && ah1.ok, c2: ah2 && ah2.code, c3: ah3 && ah3.code }));
+        } catch (e) {
+            ok("plugin.aiHealth（抛错）", false, String((e && e.message) || e));
+        } finally { harness.__requestUrl = null; }
+
+        /* 面板：指示灯 + 开关行为 */
+        const tick = () => new Promise((r) => setTimeout(r, 0));
+        let hAiAsk = 0, hRagCalls = 0, hAiCalls = 0, lastAiArgs = null;
+        const hRagOk = { v: false, reason: "索引还没建立（缺 索引 manifest）" };
+        const hAiOk = { v: false, reason: "连不上 Ollama（http://127.0.0.1:11434）：连接超时" };
+        const hSettings = { aiEnabled: false, ragEnabled: true, ragSettings: null, whitelist: [ROOT], expandedDirs: [], recentNotes: [], recheckDays: 100, showFreshAll: true,
+            aiBaseUrl: S.aiBaseUrl, aiModel: S.aiModel, aiThink: false, aiNumCtx: S.aiNumCtx, aiMaxTokens: S.aiMaxTokens, aiContextNotes: S.aiContextNotes, aiContextChars: S.aiContextChars };
+        const hPlugin = {
+            app, settings: hSettings,
+            saveSettings: async () => { },
+            recordRecent: () => { },
+            metaOf: () => null,
+            ragSearch: async (q) => ({ query: q, stale: false, results: [] }),
+            ragHealth: async () => { hRagCalls++; return { ok: hRagOk.v, reason: hRagOk.v ? "" : hRagOk.reason }; },
+            aiHealth: async () => { hAiCalls++; return { ok: hAiOk.v, reason: hAiOk.v ? "" : hAiOk.reason }; },
+            aiAsk: async (q, r, o) => { hAiAsk++; lastAiArgs = { q, r, o }; return { answer: "凭知识答：先给结论 [1]。", model: "qwen3:8b", ms: 800, plain: !!(o && o.plain), sources: [], truncated: false }; },
+        };
+        const hp = new P.RagPanel({ app, plugin: hPlugin, containerEl: harness.makeEl(), compact: true });
+        hp.mount();
+        await tick();
+        ok("指示灯：进入面板就检测一次；都不通 → 两个开关红框（is-bad）、均不实心（哪怕 ragEnabled 默认 true）",
+            hp.ragHealthy === false && hp.aiHealthy === false &&
+            hp.ragBtn.hasClass("is-bad") && !hp.ragBtn.hasClass("is-on") && !hp.ragBtn.hasClass("is-ok") &&
+            hp.aiBtn.hasClass("is-bad") && !hp.aiBtn.hasClass("is-on") && !hp.aiBtn.hasClass("is-ok") &&
+            hp.ragBtn.title.indexOf("索引还没建立") >= 0 && hp.ragBtn.title.indexOf("无法开启") >= 0 &&
+            hp.aiBtn.title.indexOf("连不上 Ollama") >= 0 && hp.aiBtn.title.indexOf("无法开启") >= 0,
+            hp.ragBtn.title.replace(/\n/g, " / ") + " || " + hp.aiBtn.title.replace(/\n/g, " / "));
+        ok("指示灯：红框时占位符说明 AI 未连通；结果区 idle 文案说清卡在哪边",
+            /AI 服务未连通/.test(hp.ragInput.placeholder) && textOf(hp.body).indexOf("现在没法提问") >= 0 && textOf(hp.body).indexOf("RAG 未就绪") >= 0,
+            hp.ragInput.placeholder + " || " + textOf(hp.body).slice(0, 100));
+
+        const aiCallsBefore = hAiCalls;
+        hp.aiBtn.dispatch("click");
+        await tick();
+        ok("AI 红框时点开关：开不起来（aiEnabled 仍 false），只重新检测一次",
+            hSettings.aiEnabled === false && !hp.aiBtn.hasClass("is-on") && hAiCalls > aiCallsBefore,
+            "aiEnabled=" + hSettings.aiEnabled + " calls=" + hAiCalls);
+
+        hAiOk.v = true; hRagOk.v = true;
+        hp.aiBtn.dispatch("click");
+        await tick(); await tick();
+        ok("AI 服务恢复后点一下：重新检测通过 → 开启（is-ok + is-on 绿色实心、aiEnabled=true）",
+            hSettings.aiEnabled === true && hp.aiBtn.hasClass("is-ok") && hp.aiBtn.hasClass("is-on") && hp.aiBtn.title.indexOf("已开启") >= 0,
+            "aiEnabled=" + hSettings.aiEnabled);
+        ok("RAG 服务恢复：默认开启 → 绿色实心（is-ok + is-on），红框消失",
+            hp.ragHealthy === true && hp.ragBtn.hasClass("is-ok") && hp.ragBtn.hasClass("is-on") && !hp.ragBtn.hasClass("is-bad") && hp.ragBtn.title.indexOf("RAG 服务正常") >= 0,
+            hp.ragBtn.title.replace(/\n/g, " / "));
+
+        /* RAG 关 → 走纯 AI（不查笔记） */
+        hSettings.ragEnabled = false; hp.paintRagBar();
+        ok("RAG 关掉：变空心绿边框（is-ok 无 is-on），占位符说明 RAG 已关闭",
+            hp.ragBtn.hasClass("is-ok") && !hp.ragBtn.hasClass("is-on") && hp.ragBtn.title.indexOf("已关闭") >= 0 &&
+            /RAG 已关闭/.test(hp.ragInput.placeholder), hp.ragInput.placeholder);
+        hp.ragInput.value = "进程和线程的区别";
+        await hp.submitQuestion();
+        ok("RAG 关 + AI 开 → 回车走纯 AI：aiAsk 带 {plain:true}；回答块标「未查笔记」、无命中卡片",
+            !!lastAiArgs && !!lastAiArgs.o && lastAiArgs.o.plain === true && lastAiArgs.q === "进程和线程的区别" &&
+            hp.aiPlain === true && hp.aiState === "done" && textOf(hp.body).indexOf("未查笔记") >= 0 &&
+            textOf(hp.body).indexOf("AI 问答（未查笔记 · qwen3:8b）") >= 0 &&
+            textOf(hp.body).indexOf("没有查笔记") >= 0 && textOf(hp.body).indexOf("命中 ") < 0 &&
+            hp.ragRows.length === 0, textOf(hp.body).slice(0, 140));
+
+        /* RAG 红框 + AI 通 → 回车自动降级纯 AI；红框时点开关只重新检测 */
+        hSettings.ragEnabled = true; hRagOk.v = false; hp.ragHealthy = null;
+        await hp.checkHealth();
+        ok("RAG 未就绪（红框）：哪怕 ragEnabled=true 也不实心（不存在红色实心）",
+            hp.ragBtn.hasClass("is-bad") && !hp.ragBtn.hasClass("is-on") && !hp.ragBtn.hasClass("is-ok"), "");
+        const ragBefore = hRagCalls;
+        hp.ragBtn.dispatch("click");
+        await tick(); await tick();
+        ok("RAG 红框时点开关：开不起来（保持红框）+ 触发重新检测",
+            hp.ragBtn.hasClass("is-bad") && !hp.ragBtn.hasClass("is-on") && hRagCalls > ragBefore, "ragCalls=" + hRagCalls);
+        hAiAsk = 0;
+        hp.ragInput.value = "RAG 坏了还能答吗";
+        await hp.submitQuestion();
+        ok("RAG 红框 + AI 通 → 回车自动降级纯 AI 作答（aiAsk 1 次、aiPlain=true）",
+            hAiAsk === 1 && hp.aiPlain === true && hp.aiState === "done" && textOf(hp.body).indexOf("AI 回答") >= 0, "aiAsk=" + hAiAsk);
+
+        /* AI 也红、RAG 也红 → 回车不发请求 */
+        hAiOk.v = false; hp.aiHealthy = null;
+        await hp.checkHealth();
+        hAiAsk = 0;
+        hp.ragInput.value = "都不通时";
+        await hp.submitQuestion();
+        ok("两边都红：回车不发任何请求（aiAsk 0 次、状态不变）", hAiAsk === 0 && hp.aiState === "done", "aiAsk=" + hAiAsk);
+
+        hp.clearResults();
+        ok("清空：aiPlain 也复位（false）、回到 idle 引导", hp.ragState === "idle" && hp.aiPlain === false && hp.aiState === "idle", "");
+        hp.destroy();
+
+        /* 样式：不再有紫色（accent）描边；开关有绿/红描边与实心绿规则 */
+        try {
+            const css = fs.readFileSync(pather.join(__dirname, "..", "styles.css"), "utf8");
+            const dirtyRule = (css.match(/\.qf-rag-rebuild-btn\.is-dirty\s*\{[^}]*\}/) || [""])[0];
+            ok("styles.css：重建RAG 的 is-dirty 不再用 accent（紫色）边框；开关有 is-ok / is-on / is-bad 三态规则",
+                !!dirtyRule && dirtyRule.indexOf("interactive-accent") < 0 &&
+                /\.qf-rag-btn\.is-ok\s*\{/.test(css) && /\.qf-rag-btn\.is-on\s*\{/.test(css) && /\.qf-rag-btn\.is-bad[\s,{]/.test(css) &&
+                /\.qf-ragbar-row\s*\{/.test(css),
+                dirtyRule.replace(/\s+/g, " ").slice(0, 120));
+        } catch (e) {
+            ok("styles.css 检查（抛错）", false, String((e && e.message) || e));
+        }
+    }
+
+    /* ---- 30. 4.20.0 剩余（提示词可配 / 重新生成 / 思考过程）+ 4.21.0（流式开关 / 元数据总开关）+ 4.22.0（耗时行） ---- */
+    console.log("\n=== 30. 提示词可配 + 重新生成 + 思考过程 + 流式开关 + 元数据总开关 + 耗时行 ===");
+    {
+        const P = FilesDiyPlugin;
+        const S = P.DEFAULT_SETTINGS;
+        const byClass = (root, cls, out) => {
+            out = out || [];
+            if (!root) return out;
+            if (root.hasClass && root.hasClass(cls)) out.push(root);
+            for (const c of root.children || []) byClass(c, cls, out);
+            return out;
+        };
+        ok("默认设置：两段自定义提示词默认空串；aiStream 默认 false、aiUseMeta 默认 true；两段内置默认已导出且不再含时效字样（4.21 撤回时效注入）",
+            S.aiPromptRag === "" && S.aiPromptPlain === "" && S.aiStream === false && S.aiUseMeta === true &&
+            typeof P.AI_PROMPT_RAG_DEFAULT === "string" && P.AI_PROMPT_RAG_DEFAULT.indexOf("标 [编号]") >= 0 &&
+            P.AI_PROMPT_RAG_DEFAULT.indexOf("时效") < 0 &&
+            typeof P.AI_PROMPT_PLAIN_DEFAULT === "string" && P.AI_PROMPT_PLAIN_DEFAULT.indexOf("没有提供任何笔记片段") >= 0,
+            JSON.stringify([S.aiPromptRag, S.aiPromptPlain, S.aiStream, S.aiUseMeta]));
+
+        /* 4.22.0：fmtDuration 文案（耗时行用） */
+        ok("fmtDuration：<1 秒写毫秒；1~10 秒 1 位小数；≥10 秒取整；非法 / 负数按 0",
+            P.fmtDuration(0) === "0 毫秒" && P.fmtDuration(123) === "123 毫秒" &&
+            P.fmtDuration(1500) === "1.5 秒" && P.fmtDuration(65432) === "65 秒" &&
+            P.fmtDuration(undefined) === "0 毫秒" && P.fmtDuration(-5) === "0 毫秒",
+            [P.fmtDuration(123), P.fmtDuration(1500), P.fmtDuration(65432)].join(" / "));
+
+        /* buildAiContext：4.21 撤回时效，头部固定 [n] 《名字》 */
+        const ctx30 = P.buildAiContext([
+            { rel: "T/a.md", name: "A", chunks: [{ text: "片段甲", kind: "body" }], meta: { AI_freshness: "部分可用", AI_freshness_note: "旧" } },
+            { rel: "T/b.md", name: "B", chunks: [{ text: "片段乙" }] },
+        ], {});
+        ok("buildAiContext：头部固定「[1] 《A》」不带时效（meta 里的 AI_freshness 不再进上下文）",
+            ctx30.text === "[1] 《A》\n片段甲\n\n[2] 《B》\n片段乙" && ctx30.notes.length === 2 &&
+            ctx30.notes[0].freshness === undefined && ctx30.text.indexOf("时效") < 0,
+            ctx30.text.replace(/\n/g, "⏎"));
+
+        /* 提示词：默认 / 自定义 */
+        const bm = P.buildAiMessages("怎么配反向代理", ctx30, {});
+        const bmCustom = P.buildAiMessages("怎么配反向代理", ctx30, { promptRag: "  你是严格的审稿人。  " });
+        ok("buildAiMessages：默认 system 用内置 RAG 提示词；opts.promptRag 非空时整段替换",
+            bm[0].role === "system" && bm[0].content === P.AI_PROMPT_RAG_DEFAULT &&
+            bm[1].content.indexOf("【笔记片段】") === 0 &&
+            bmCustom[0].content === "你是严格的审稿人。" && bmCustom[1].content.indexOf("【问题】\n怎么配反向代理") >= 0,
+            bmCustom[0].content.slice(0, 30));
+        const bp1 = P.buildAiMessagesPlain("什么是超线程", {});
+        const bp2 = P.buildAiMessagesPlain("什么是超线程", { promptPlain: " 只用一句话回答。 " });
+        ok("buildAiMessagesPlain：默认用内置纯 AI 提示词；opts.promptPlain 覆盖",
+            bp1[0].content === P.AI_PROMPT_PLAIN_DEFAULT && bp1[1].content === "什么是超线程" &&
+            bp2[0].content === "只用一句话回答。" && bp2[1].content === "什么是超线程",
+            bp2[0].content);
+        const na30 = P.normalizeAiSettings({ aiPromptRag: "  " + "x".repeat(9000) + "  ", aiPromptPlain: "  纯  ", aiStream: "true", aiUseMeta: false });
+        ok("normalizeAiSettings：提示词 trim + 截断 8000 字；纯空白 → 空串；aiStream / aiUseMeta 归一",
+            na30.promptRag.length === 8000 && na30.promptPlain === "纯" &&
+            P.normalizeAiSettings({ aiPromptRag: "   " }).promptRag === "" &&
+            na30.stream === true && na30.useMeta === false &&
+            P.normalizeAiSettings({}).stream === false && P.normalizeAiSettings({}).useMeta === true &&
+            P.normalizeAiSettings({ aiUseMeta: 0 }).useMeta === false &&
+            P.normalizeAiSettings({ aiStream: 1 }).stream === true,
+            na30.promptRag.length + " / " + na30.promptPlain + " / " + na30.stream + " / " + na30.useMeta);
+        try {
+            const p30 = new P(app, { dir: "plugins/00_xyblue135-files-diy" });
+            p30._data = { whitelist: [ROOT], aiPromptRag: "自定义RAG提示词", aiPromptPlain: " 自定义纯AI提示词 ", aiStream: true };
+            await p30.loadSettings();
+            ok("loadSettings：自定义提示词保留并写回；aiStream / aiUseMeta 归一落盘（缺省 aiUseMeta=true）",
+                p30.settings.aiPromptRag === "自定义RAG提示词" && p30.settings.aiPromptPlain === "自定义纯AI提示词" &&
+                p30.settings.aiStream === true && p30.settings.aiUseMeta === true,
+                JSON.stringify([p30.settings.aiPromptRag, p30.settings.aiPromptPlain, p30.settings.aiStream, p30.settings.aiUseMeta]));
+        } catch (e) {
+            ok("loadSettings 提示词/开关", false, String((e && e.message) || e));
+        }
+
+        /* stripMetaChunks：元数据总开关关掉后剥掉 kind:"meta" 块 */
+        const metaList = [
+            { rel: "M/a.md", name: "A", chunks: [{ kind: "meta", text: "标签：网络" }, { kind: "body", text: "正文甲" }] },
+            { rel: "M/b.md", name: "B", chunks: [{ kind: "meta", text: "只有元数据" }] },
+        ];
+        const stripped = P.stripMetaChunks(metaList);
+        ok("stripMetaChunks：剥掉 meta 块只留正文；只剩 meta 的文章整篇丢掉；不改原数组",
+            stripped.length === 1 && stripped[0].rel === "M/a.md" && stripped[0].chunks.length === 1 &&
+            stripped[0].chunks[0].kind === "body" && stripped[0].chunks[0].text === "正文甲" &&
+            metaList[0].chunks.length === 2 && P.stripMetaChunks(null).length === 0 && P.stripMetaChunks([]).length === 0,
+            JSON.stringify(stripped.map((x) => [x.rel, x.chunks.length])));
+
+        /* 流式 NDJSON 解析器 */
+        const sp = P.createOllamaStreamParser();
+        sp.push('{"message":{"content":"先给"}}\n{"message":{"thinking":"想');
+        sp.push('想","content":"结论 [1]"}}\nnot json\n');
+        sp.push('{"message":{"content":"。"},"done":true,"prompt_eval_count":12,"eval_count":5,"total_duration":2000000000,"load_duration":100000000,"eval_duration":1500000000}');
+        const spState = sp.finish();
+        ok("createOllamaStreamParser：跨块拆开的 JSON 能拼回；content / thinking 分别累加；坏行忽略；done 行带 stats",
+            spState.answer === "先给结论 [1]。" && spState.thinking === "想想" && spState.done === true &&
+            spState.lines === 3 && spState.stats.promptTokens === 12 && spState.stats.evalTokens === 5 &&
+            spState.stats.totalMs === 2000 && spState.stats.loadMs === 100 && spState.stats.evalMs === 1500,
+            JSON.stringify([spState.answer, spState.thinking, spState.stats]));
+        let spErr = null;
+        try {
+            const sp2 = P.createOllamaStreamParser();
+            sp2.push('{"error":"model \\"qwen9:99b\\" not found"}\n');
+        } catch (e) { spErr = e; }
+        ok("createOllamaStreamParser：流里出现 error 字段 → 抛错（code=HTTP_ERR）",
+            !!spErr && spErr.code === "HTTP_ERR" && /not found/.test(spErr.message), spErr ? spErr.message : "no error");
+
+        /* aiChatOllamaStream：用假 fetch 读 ReadableStream */
+        const cfg30 = P.normalizeAiSettings({ aiBaseUrl: "http://127.0.0.1:11434", aiModel: "qwen3:8b", aiThink: true });
+        const enc = new TextEncoder();
+        const ndjsonPieces = [
+            '{"message":{"content":"先给"},"done":false}\n',
+            '{"message":{"thinking":"想','想","content":"结论 [1]"},"done":false}\n{"message":{"content":"。"},"done":true,"prompt_eval_count":9,"eval_count":4}\n',
+        ];
+        const origFetch = global.fetch;
+        const deltas = [];
+        let fetchReq = null;
+        try {
+            global.fetch = async (url, init) => {
+                fetchReq = { url, init };
+                let i = 0;
+                return {
+                    status: 200, ok: true,
+                    body: {
+                        getReader() {
+                            return {
+                                async read() {
+                                    if (i >= ndjsonPieces.length) return { done: true, value: undefined };
+                                    const value = enc.encode(ndjsonPieces[i++]);
+                                    return { done: false, value };
+                                },
+                            };
+                        },
+                    },
+                };
+            };
+            const sout = await P.aiChatOllamaStream(cfg30, [{ role: "user", content: "hi" }], { onDelta: (d) => deltas.push(d.answer + "|" + d.thinking) });
+            const sentBody = JSON.parse(fetchReq.init.body);
+            ok("aiChatOllamaStream：POST /api/chat stream:true，读到增量逐次回调 onDelta，结束时带 answer(剥 think 标签前原样) / thinking / stats / streamed",
+                fetchReq.url === "http://127.0.0.1:11434/api/chat" && sentBody.stream === true && sentBody.think === true && sentBody.model === "qwen3:8b" &&
+                sout.streamed === true && sout.answer === "先给结论 [1]。" && sout.thinking === "想想" && sout.stats.promptTokens === 9 &&
+                deltas.length >= 2 && deltas[deltas.length - 1] === "先给结论 [1]。|想想",
+                deltas.join(" → "));
+        } catch (e) {
+            ok("aiChatOllamaStream 正常流", false, String((e && e.message) || e));
+        }
+
+        global.fetch = async () => ({ status: 404, ok: false, text: async () => '{"error":"model \\"qwen9:99b\\" not found, try pulling it first"}' });
+        let sErr404 = null;
+        try { await P.aiChatOllamaStream(cfg30, [{ role: "user", content: "hi" }], {}); } catch (e) { sErr404 = e; }
+        ok("aiChatOllamaStream：HTTP 404 + not found → 抛错提示模型没装（code=HTTP_ERR）",
+            !!sErr404 && sErr404.code === "HTTP_ERR" && /没有模型「qwen3:8b」/.test(sErr404.message), sErr404 ? sErr404.message.slice(0, 60) : "no error");
+
+        global.fetch = async () => { const e = new Error("Failed to fetch"); e.name = "TypeError"; throw e; };
+        let sErrNet = null;
+        try { await P.aiChatOllamaStream(cfg30, [{ role: "user", content: "hi" }], {}); } catch (e) { sErrNet = e; }
+        ok("aiChatOllamaStream：fetch 自己抛（CORS / 连不上）→ code=NETWORK，交给 aiAsk 退回非流式",
+            !!sErrNet && sErrNet.code === "NETWORK" && /连不上 Ollama/.test(sErrNet.message), sErrNet ? String(sErrNet.code) : "no error");
+        global.fetch = origFetch;
+
+        /* plugin.aiAsk：元数据开关 / 自定义提示词 / 流式路径 / 流式退回非流式 */
+        try {
+            const proto30 = Object.getPrototypeOf(plugin);
+            const mkAp = (extra) => {
+                const ap = Object.create(proto30);
+                ap.app = app;
+                ap.settings = Object.assign({}, S, { aiBaseUrl: "http://127.0.0.1:11434", aiModel: "qwen3:8b", aiPromptRag: "自定义系统句" }, extra || {});
+                return ap;
+            };
+            let lastReq = null;
+            harness.__requestUrl = async (o) => {
+                lastReq = o;
+                return { status: 200, json: { message: { content: "照片段答 [1]", thinking: "先读片段" }, prompt_eval_count: 10, eval_count: 5 } };
+            };
+            const metaRes = { results: [{ rel: "T/a.md", name: "A", chunks: [{ kind: "meta", text: "元数据块-标签网络" }, { kind: "body", text: "正文片段甲" }] }] };
+
+            lastReq = null;
+            const outOn = await mkAp().aiAsk("反向代理怎么配", metaRes, {});
+            const sentOn = JSON.parse(String((lastReq && lastReq.body) || "{}"));
+            ok("plugin.aiAsk（默认读元数据开）：自定义提示词当 system；元数据块进片段；thinking 透传；streamed=false",
+                outOn.thinking === "先读片段" && outOn.answer === "照片段答 [1]" && outOn.streamed === false &&
+                sentOn.messages[0].role === "system" && sentOn.messages[0].content === "自定义系统句" &&
+                sentOn.messages[1].content.indexOf("元数据块-标签网络") >= 0 && sentOn.messages[1].content.indexOf("[1] 《A》\n") >= 0 &&
+                sentOn.stream === false,
+                sentOn.messages[1].content.replace(/\n/g, "⏎").slice(0, 90));
+
+            lastReq = null;
+            const outOff = await mkAp({ aiUseMeta: false }).aiAsk("反向代理怎么配", metaRes, {});
+            const sentOff = JSON.parse(String((lastReq && lastReq.body) || "{}"));
+            ok("plugin.aiAsk（元数据总开关关）：再传同一个检索结果，元数据块不进片段、只剩正文；sources 仍对",
+                sentOff.messages[1].content.indexOf("元数据块-标签网络") < 0 && sentOff.messages[1].content.indexOf("正文片段甲") >= 0 &&
+                outOff.sources.length === 1 && outOff.sources[0].rel === "T/a.md",
+                sentOff.messages[1].content.replace(/\n/g, "⏎").slice(0, 90));
+
+            let onlyMetaErr = null;
+            try { await mkAp({ aiUseMeta: false }).aiAsk("只有元数据", { results: [{ rel: "T/b.md", name: "B", chunks: [{ kind: "meta", text: "只有元数据块" }] }] }, {}); }
+            catch (e) { onlyMetaErr = e; }
+            ok("plugin.aiAsk（元数据关）：命中文章只有元数据块 → NO_CONTEXT 报错并说明元数据读取已关闭",
+                !!onlyMetaErr && onlyMetaErr.code === "NO_CONTEXT" && /元数据读取已关闭/.test(onlyMetaErr.message),
+                onlyMetaErr ? onlyMetaErr.message : "no error");
+
+            /* 流式路径：aiStream=true + 假 fetch */
+            let streamBody = null;
+            const sDeltas = [];
+            let stRes;
+            try {
+                global.fetch = async (url, init) => {
+                    streamBody = JSON.parse(init.body);
+                    let i = 0;
+                    return {
+                        status: 200, ok: true,
+                        body: {
+                            getReader() {
+                                return {
+                                    async read() {
+                                        if (i === 0) { i = 1; return { done: false, value: enc.encode('{"message":{"content":"流式"},"done":false}\n{"message":{"content":"回答 [1]"},"done":false}\n{"message":{"content":""},"done":true,"prompt_eval_count":7,"eval_count":3}\n') }; }
+                                        return { done: true, value: undefined };
+                                    },
+                                };
+                            },
+                        },
+                    };
+                };
+                stRes = await mkAp({ aiStream: true, aiUseMeta: false }).aiAsk("反向代理怎么配", metaRes, { onDelta: (d) => sDeltas.push(d.answer) });
+            } finally { global.fetch = origFetch; }
+            ok("plugin.aiAsk（流式开关开）：走 fetch stream:true，onDelta 收到累计文本，返回 streamed=true；同时尊重元数据开关（少了元数据块）",
+                stRes.streamed === true && stRes.answer === "流式回答 [1]" && streamBody.stream === true &&
+                sDeltas.length >= 1 && sDeltas[sDeltas.length - 1] === "流式回答 [1]" &&
+                streamBody.messages[1].content.indexOf("元数据块-标签网络") < 0 && streamBody.messages[1].content.indexOf("正文片段甲") >= 0,
+                JSON.stringify([stRes.answer, stRes.streamed, sDeltas.length]));
+
+            /* 流式退回非流式：fetch 抛 NETWORK → 用 requestUrl 不走流 */
+            lastReq = null;
+            let fbRes;
+            try {
+                global.fetch = async () => { const e = new Error("Failed to fetch"); e.name = "TypeError"; throw e; };
+                fbRes = await mkAp({ aiStream: true }).aiAsk("反向代理怎么配", metaRes, {});
+            } finally { global.fetch = origFetch; }
+            ok("plugin.aiAsk（流式开关开但 fetch 失败）：静默退回 requestUrl 非流式，返回 streamed=false 且答案正常",
+                fbRes.streamed === false && fbRes.answer === "照片段答 [1]" && !!lastReq && /\/api\/chat$/.test(String(lastReq.url)),
+                JSON.stringify([fbRes.answer, fbRes.streamed, lastReq && lastReq.url]));
+            harness.__requestUrl = null;
+        } catch (e) {
+            harness.__requestUrl = null;
+            global.fetch = origFetch;
+            ok("plugin.aiAsk 4.21 路径", false, String((e && e.message) || e));
+        }
+
+        /* 面板：顶栏「流式」「元数据」两个开关 + 流式部分文字渲染 + done 态显示「流式」 */
+        const tick = () => new Promise((r) => setTimeout(r, 0));
+        let pAiAsk = 0, pRagCalls = 0, lastP = null, pSaved = 0;
+        const pSettings = Object.assign({}, S, {
+            aiEnabled: true, ragEnabled: true, ragSettings: null, whitelist: [ROOT], expandedDirs: [], recentNotes: [],
+            recheckDays: 100, showFreshAll: true, aiPromptRag: "", aiPromptPlain: "", aiStream: false, aiUseMeta: true,
+        });
+        const pRows = [
+            { rel: "R/a.md", name: "A", chunks: [{ kind: "body", text: "片段一" }], summary: "长摘要A" },
+            { rel: "R/b.md", name: "B", chunks: [{ kind: "body", text: "片段二" }], summary: "长摘要B" },
+        ];
+        const pPlugin = {
+            app, settings: pSettings,
+            saveSettings: async () => { pSaved++; },
+            recordRecent: () => { },
+            metaOf: (rel) => (rel === "R/a.md" ? { AI_freshness: "部分可用", AI_summary_long: "长摘要A" } : null),
+            ragSearch: async (q) => { pRagCalls++; return { query: q, stale: false, results: pRows }; },
+            ragHealth: async () => ({ ok: true, reason: "" }),
+            aiHealth: async () => ({ ok: true, reason: "" }),
+            aiAsk: async (q, r, o) => {
+                pAiAsk++;
+                lastP = { q, r, o };
+                const plain = !!(o && o.plain);
+                if (o && typeof o.onDelta === "function") o.onDelta({ answer: "流式已到的字", thinking: "" });
+                return {
+                    answer: "先给结论 [1]。", thinking: "先看片段 1，再对比片段 2。", model: "qwen3:8b", ms: 1200,
+                    plain, streamed: !!(o && typeof o.onDelta === "function"),
+                    sources: plain ? [] : pRows.map((x, i) => ({ n: i + 1, rel: x.rel, name: x.name })), truncated: false,
+                };
+            },
+        };
+        const notices = [];
+        const origNotice = harness.Notice;
+        harness.Notice = class { constructor(msg) { notices.push(String(msg)); } };
+        try {
+            const pp = new P.RagPanel({ app, plugin: pPlugin, containerEl: harness.makeEl(), compact: true });
+            pp.mount();
+            ok("顶栏 AI 行：有「流式」「元数据」两个开关；默认流式关（无 is-on）、元数据开（is-on）",
+                !!pp.aiStreamBtn && !!pp.aiMetaBtn &&
+                pp.aiStreamBtn.textContent === "流式" && pp.aiMetaBtn.textContent === "元数据" &&
+                !pp.aiStreamBtn.hasClass("is-on") && pp.aiMetaBtn.hasClass("is-on") &&
+                pp.aiBtn.hasClass("is-on") &&
+                /默认关/.test(pp.aiStreamBtn.title) && /默认开/.test(pp.aiMetaBtn.title),
+                JSON.stringify([pp.aiStreamBtn.textContent, pp.aiStreamBtn.hasClass("is-on"), pp.aiMetaBtn.hasClass("is-on")]));
+
+            const savedBefore = pSaved;
+            pp.aiStreamBtn.dispatch("click", { preventDefault() { } });
+            const s1 = { on: pSettings.aiStream, cls: pp.aiStreamBtn.hasClass("is-on"), saved: pSaved, notice: notices[notices.length - 1] };
+            pp.aiMetaBtn.dispatch("click", { preventDefault() { } });
+            const s2 = { meta: pSettings.aiUseMeta, cls: pp.aiMetaBtn.hasClass("is-on"), saved: pSaved, notice: notices[notices.length - 1] };
+            ok("点「流式」：settings.aiStream=true、按钮实心、保存并提示；点「元数据」：aiUseMeta=false、取消实心、保存并提示",
+                s1.on === true && s1.cls === true && s1.saved === savedBefore + 1 && /流式输出已开启/.test(s1.notice) &&
+                s2.meta === false && s2.cls === false && s2.saved === savedBefore + 2 && /元数据读取已关闭/.test(s2.notice),
+                JSON.stringify([s1, s2]));
+
+            /* 开着流式 + 关着元数据问一句：aiAsk 收到 onDelta 与 useMeta:false，done 态带「流式」字样 */
+            pSettings.aiStream = true; pSettings.aiUseMeta = false;
+            pp.ragInput.value = "反向代理怎么配";
+            await pp.submitQuestion();
+            await tick(); await pp._aiPromise;
+            await new Promise((r) => setTimeout(r, 160));
+            const metaTexts = byClass(pp.body, "qf-ai-answer-meta").map((e) => e.textContent).join("|");
+            ok("面板问答：aiAsk 收到 onDelta 函数与 useMeta:false；done 态元信息里有「流式」",
+                !!lastP && typeof lastP.o.onDelta === "function" && lastP.o.useMeta === false &&
+                pp.aiState === "done" && /流式/.test(metaTexts) && /参考 2 篇/.test(metaTexts),
+                metaTexts);
+            const ppTiming = () => {
+                const els = (pp.body.children || []).filter((c) => c.hasClass && c.hasClass("qf-rag-timing"));
+                return els.length === 1 ? textOf(els[0]) : ("(" + els.length + " 个)");
+            };
+            ok("耗时行（面板，AI 开 ms=1200）：RAG 段 + AI 1.2 秒；回答块元信息里不再重复秒数",
+                /^RAG \d+ (毫秒|秒) · AI 1\.2 秒$/.test(ppTiming()) && !/秒/.test(metaTexts),
+                ppTiming() + " | " + metaTexts);
+            ok("卡片：4.21 撤回了时效标签（.qf-rag-fresh 不再出现）",
+                byClass(pp.body, "qf-rag-fresh").length === 0 && byClass(pp.body, "qf-rag-card").length === 2, "");
+
+            /* loading 态显示流式部分文字 */
+            pp.aiState = "loading";
+            pp.aiStreamText = "已经流到的半句话";
+            pp.aiMeta = null;
+            pp.render();
+            const partialBody = byClass(pp.body, "qf-ai-answer-body");
+            ok("流式 loading 态：已到的部分画进回答块（qf-ai-answer-streaming）+ 状态带「流式输出中」",
+                partialBody.length === 1 && partialBody[0].hasClass("qf-ai-answer-streaming") &&
+                textOf(partialBody[0]).indexOf("已经流到的半句话") >= 0 &&
+                textOf(byClass(pp.body, "qf-ai-answer")[0]).indexOf("流式输出中") >= 0,
+                textOf(partialBody[0]));
+            pp.aiState = "done";
+
+            /* 重新生成（4.20.0）仍工作：不重检索 */
+            const beforeRag = pRagCalls, beforeAi = pAiAsk;
+            pp.regenerateAiAnswer();
+            await tick(); await pp._aiPromise; await tick();
+            ok("重新生成：不重跑检索（ragSearch 次数不变），aiAsk 再调一次，仍是同一批结果",
+                pRagCalls === beforeRag && pAiAsk === beforeAi + 1 && lastP.r === pp.ragResults &&
+                pp.aiState === "done" && pp.aiAnswer === "先给结论 [1]。",
+                "rag=" + pRagCalls + " ai=" + pAiAsk);
+
+            const regenEls = byClass(pp.body, "qf-ai-answer-regen");
+            const thinkEls = byClass(pp.body, "qf-ai-answer-think");
+            ok("回答块：有「重新生成」按钮；meta.thinking 渲染成 <details class=qf-ai-answer-think>",
+                regenEls.length === 1 && regenEls[0].textContent === "重新生成" &&
+                thinkEls.length === 1 && String(thinkEls[0].tag).toLowerCase() === "details" &&
+                textOf(thinkEls[0]).indexOf("查看思考过程") >= 0 && textOf(thinkEls[0]).indexOf("先看片段 1") >= 0,
+                "think=" + thinkEls.length + " regen=" + regenEls.length);
+
+            /* 纯 AI 态重新生成仍走 plain */
+            pp.ragResults = { query: "进程和线程的区别", results: [], plain: true };
+            pp.ragQuery = "进程和线程的区别";
+            pp.aiPlain = true;
+            const beforePlain = pAiAsk;
+            pp.regenerateAiAnswer();
+            await tick(); await pp._aiPromise; await tick();
+            ok("纯 AI 态重新生成：继续 {plain:true}、不传检索结果",
+                pAiAsk === beforePlain + 1 && lastP.o.plain === true && lastP.r === null && pp.aiState === "done",
+                "ai=" + pAiAsk);
+            ok("耗时行（纯 AI 态・未查笔记）：只有 AI 一段（AI 1.2 秒），不显示 RAG",
+                /^AI 1\.2 秒$/.test(ppTiming()), ppTiming());
+            /* runPlainAiAnswer（RAG 关着 / 未就绪）会把上次的 ragMs 复位成 0 */
+            await pp.runPlainAiAnswer("进程和线程的区别");
+            ok("runPlainAiAnswer：ragMs 复位为 0，耗时行只有 AI 一段",
+                pp.ragMs === 0 && pp.aiPlain === true && /^AI 1\.2 秒$/.test(ppTiming()),
+                ppTiming() + " | ragMs=" + pp.ragMs);
+            pp.destroy();
+
+            /* 没问过就点重新生成 → Notice */
+            const pEmpty = new P.RagPanel({ app, plugin: pPlugin, containerEl: harness.makeEl(), compact: true });
+            pEmpty.mount();
+            await tick();
+            const nBefore = pAiAsk;
+            pEmpty.regenerateAiAnswer();
+            pEmpty.destroy();
+            ok("还没问过就点重新生成：弹 Notice「还没有可以重新生成的问答」，不发 aiAsk",
+                notices.some((m) => m.indexOf("还没有可以重新生成") >= 0) && pAiAsk === nBefore,
+                notices.slice(-2).join(" | "));
+        } catch (e) {
+            ok("面板 4.20/4.21 互动", false, String((e && e.message) || e));
+        } finally {
+            harness.Notice = origNotice;
+        }
+
+        /* 设置页：提示词 textarea + 恢复默认 + 流式 / 元数据两个 toggle */
+        const origSetting30 = harness.Setting;
+        const recs30 = [];
+        try {
+            class RecSetting {
+                constructor(el) { this.el = el; this.name = ""; this.desc = ""; this.textareas = []; this.texts = []; this.buttons = []; this.toggles = []; recs30.push(this); }
+                setName(n) { this.name = n; return this; }
+                setDesc(d) { this.desc = d; return this; }
+                _txt() {
+                    return {
+                        placeholder: "", value: "", onChange: null, inputEl: { rows: 0, readOnly: false },
+                        setPlaceholder(p) { this.placeholder = p; return this; },
+                        setValue(v) { this.value = v; return this; },
+                        onChange(fn) { this.onChange = fn; return this; },
+                    };
+                }
+                addText(cb) { cb(this._txt()); return this; }
+                addTextArea(cb) { const t = this._txt(); cb(t); this.textareas.push(t); return this; }
+                addToggle(cb) {
+                    const t = { value: null, onChange: null, setValue(v) { this.value = v; return this; }, onChange(fn) { this.onChange = fn; return this; } };
+                    cb(t); this.toggles.push(t); return this;
+                }
+                addSlider(cb) { cb({ setLimits() { return this; }, setValue() { return this; }, setDynamicTooltip() { return this; }, onChange() { return this; } }); return this; }
+                addButton(cb) {
+                    const b = { text: "", onClick: null, setButtonText(x) { this.text = x; return this; }, setCta() { return this; }, onClick(fn) { this.onClick = fn; return this; } };
+                    cb(b); this.buttons.push(b); return this;
+                }
+            }
+            harness.Setting = RecSetting;
+            let stSaved = 0;
+            const stPlugin = { app, settings: Object.assign({}, S), saveSettings: async () => { stSaved++; }, refreshViews: () => { } };
+            const tab = new P.FilesDiySettingTab(app, stPlugin);
+            tab.display();
+            const recRag = recs30.find((r) => r.name === "系统提示词（查笔记问答）");
+            const recPlain = recs30.find((r) => r.name === "系统提示词（不查笔记的纯 AI）");
+            const recStream = recs30.find((r) => r.name === "流式输出（默认关）");
+            const recMeta = recs30.find((r) => r.name === "让 AI 读取元数据（默认开）");
+            ok("设置页：两段提示词 textarea + 各自「恢复默认」；「流式输出（默认关）」「让 AI 读取元数据（默认开）」两个开关",
+                !!recRag && !!recPlain && recRag.textareas.length === 1 && recPlain.textareas.length === 1 &&
+                recRag.buttons.some((b) => b.text === "恢复默认") && recPlain.buttons.some((b) => b.text === "恢复默认") &&
+                recRag.textareas[0].placeholder === P.AI_PROMPT_RAG_DEFAULT && recPlain.textareas[0].placeholder === P.AI_PROMPT_PLAIN_DEFAULT &&
+                recRag.textareas[0].placeholder.indexOf("时效") < 0 &&
+                !!recStream && recStream.toggles.length === 1 && recStream.toggles[0].value === false &&
+                !!recMeta && recMeta.toggles.length === 1 && recMeta.toggles[0].value === true,
+                JSON.stringify([!!recRag, !!recPlain, !!recStream, !!recMeta]));
+            await recRag.textareas[0].onChange("  按我的语气答  ");
+            const afterEdit = stPlugin.settings.aiPromptRag;
+            const beforeReset = stSaved;
+            await recRag.buttons.find((b) => b.text === "恢复默认").onClick();
+            await recStream.toggles[0].onChange(true);
+            await recMeta.toggles[0].onChange(false);
+            ok("设置页：改提示词写入 settings（trim）；恢复默认清空并保存重画；两个 switch 写入 aiStream=true / aiUseMeta=false",
+                afterEdit === "按我的语气答" && stPlugin.settings.aiPromptRag === "" && stSaved > beforeReset &&
+                stPlugin.settings.aiStream === true && stPlugin.settings.aiUseMeta === false,
+                JSON.stringify([afterEdit, stPlugin.settings.aiPromptRag, stPlugin.settings.aiStream, stPlugin.settings.aiUseMeta]));
+        } catch (e) {
+            ok("设置页 4.21 检查", false, String((e && e.message) || e));
+        } finally {
+            harness.Setting = origSetting30;
+        }
+
+        /* 样式 */
+        try {
+            const css = fs.readFileSync(require("path").join(__dirname, "..", "styles.css"), "utf8");
+            ok("styles.css：.qf-ai-answer-think / -body / regen、.qf-ai-aux-btn、.qf-ai-answer-streaming、.qf-rag-timing 在位；时效标签 .qf-rag-fresh 已撤掉",
+                /\.qf-body \.qf-ai-answer-think\s*\{/.test(css) && /\.qf-body \.qf-ai-answer-think-body\s*\{/.test(css) &&
+                /\.qf-body \.qf-ai-answer-regen\s*\{/.test(css) && /\.qf-panel \.qf-rag-btn\.qf-ai-aux-btn\s*\{/.test(css) &&
+                /\.qf-body \.qf-ai-answer-streaming\s*\{/.test(css) && /\.qf-body \.qf-rag-timing\s*\{/.test(css) &&
+                !/\.qf-rag-fresh/.test(css), "");
+        } catch (e) {
+            ok("styles.css 4.21 检查（抛错）", false, String((e && e.message) || e));
+        }
+    }
+
+    /* ---- 31. 4.23.0 GitHub 备份（白名单快照 → 私有仓，调本机 git，强制推送） ---- */
+    console.log("\n=== 31. GitHub 备份（4.23.0） ===");
+    {
+        const P = FilesDiyPlugin;
+        const os = require("os"), path = require("path"), cp = require("child_process");
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qf-gitbackup-"));
+        try {
+            ok("DEFAULT_SETTINGS：gitBackupRepo 默认 obsidian_data 私有仓、阈值 5MB、lastAt=0",
+                P.DEFAULT_SETTINGS.gitBackupRepo === "git@github.com:xyblue135/obsidian_data.git" &&
+                P.DEFAULT_SETTINGS.gitBackupBigFileMB === 5 && P.DEFAULT_SETTINGS.gitBackupLastAt === 0,
+                JSON.stringify([P.DEFAULT_SETTINGS.gitBackupRepo, P.DEFAULT_SETTINGS.gitBackupBigFileMB]));
+
+            const gp = P.gitBackupPaths("D:/x/obsidian_data/", ["00-files-diy-files-diy-files-diy-files-diy"]);
+            ok("gitBackupPaths：work-tree=白名单第一个目录，git-dir=库根/.git-backup（白名单外）",
+                !!gp && gp.workTree === path.join("D:/x/obsidian_data", "00-files-diy-files-diy-files-diy-files-diy") &&
+                gp.gitDir === path.join("D:/x/obsidian_data", ".git-backup") && P.gitBackupPaths("", ["a"]) === null,
+                JSON.stringify(gp));
+
+            /* scanBigFiles：阈值过滤 + 降序 + 相对路径斜杠 + 跳 .git */
+            const scanRoot = path.join(tmp, "scan", "WL");
+            fs.mkdirSync(path.join(scanRoot, "sub"), { recursive: true });
+            fs.writeFileSync(path.join(scanRoot, "small.md"), "x".repeat(100));
+            fs.writeFileSync(path.join(scanRoot, "mid.bin"), Buffer.alloc(3000));
+            fs.writeFileSync(path.join(scanRoot, "sub", "big.bin"), Buffer.alloc(9000));
+            fs.mkdirSync(path.join(scanRoot, ".git"), { recursive: true });
+            fs.writeFileSync(path.join(scanRoot, ".git", "huge.bin"), Buffer.alloc(50000));
+            const bigs = P.scanBigFiles(scanRoot, 1000);
+            ok("scanBigFiles：阈值过滤、按大小降序、相对路径用 /、跳过 .git",
+                bigs.length === 2 && bigs[0].rel === "sub/big.bin" && bigs[0].size === 9000 &&
+                bigs[1].rel === "mid.bin" && bigs[1].size === 3000, JSON.stringify(bigs));
+
+            /* gitBackupRun（假 run）：命令序列 */
+            const fkWt = path.join(tmp, "fk", "WL");
+            fs.mkdirSync(fkWt, { recursive: true });
+            const calls = [];
+            const fakeRun = (bin, args) => {
+                calls.push(args.join(" "));
+                const a = args.join(" ");
+                if (a.indexOf("status --porcelain") >= 0) return Promise.resolve({ ok: true, stdout: "A  a.md\n", stderr: "" });
+                if (a.indexOf("rev-parse --verify HEAD") >= 0) return Promise.resolve({ ok: true, stdout: "abc123\n", stderr: "" });
+                return Promise.resolve({ ok: true, stdout: "", stderr: "" });
+            };
+            const fr = await P.gitBackupRun({
+                workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"),
+                repo: "git@github.com:me/repo.git", run: fakeRun, message: "test msg",
+            });
+            ok("gitBackupRun（假 run）：init -b main → config remote.origin.url → add -A → commit → push --force origin HEAD:main；每条都带 --git-dir/--work-tree",
+                fr.ok === true && fr.changed === true && fr.pushed === true &&
+                calls.some((x) => /init -b main$/.test(x)) &&
+                calls.some((x) => x.indexOf("config remote.origin.url git@github.com:me/repo.git") >= 0) &&
+                calls.some((x) => /add -A$/.test(x)) &&
+                calls.some((x) => /commit -m test msg$/.test(x)) &&
+                calls.some((x) => /push --force origin HEAD:main$/.test(x)) &&
+                calls.every((x) => x.indexOf("--git-dir=") === 0 && x.indexOf("--work-tree=") > 0),
+                JSON.stringify(calls.map((x) => x.slice(x.indexOf(") ") + 2))));
+
+            const calls2 = [];
+            const fakeClean = (bin, args) => {
+                calls2.push(args.join(" "));
+                const a = args.join(" ");
+                if (a.indexOf("status --porcelain") >= 0) return Promise.resolve({ ok: true, stdout: "", stderr: "" });
+                if (a.indexOf("rev-parse --verify HEAD") >= 0) return Promise.resolve({ ok: true, stdout: "abc123\n", stderr: "" });
+                return Promise.resolve({ ok: true, stdout: "", stderr: "" });
+            };
+            const fr2 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"), repo: "x", run: fakeClean });
+            ok("gitBackupRun（无变更）：不 commit，但仍 push --force；文案「无变更」",
+                fr2.ok && fr2.changed === false && fr2.pushed === true && /无变更/.test(fr2.message) &&
+                !calls2.some((x) => x.indexOf("commit -m") >= 0) && calls2.some((x) => /push --force origin HEAD:main$/.test(x)),
+                fr2.message);
+
+            const fakeEmpty = (bin, args) => {
+                const a = args.join(" ");
+                if (a.indexOf("status --porcelain") >= 0) return Promise.resolve({ ok: true, stdout: "", stderr: "" });
+                if (a.indexOf("rev-parse --verify HEAD") >= 0) return Promise.resolve({ ok: false, stdout: "", stderr: "fatal: Needed a single revision" });
+                return Promise.resolve({ ok: true, stdout: "", stderr: "" });
+            };
+            const fr3 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"), repo: "x", run: fakeEmpty });
+            ok("gitBackupRun（空目录）：没有 HEAD 就不推，提示「白名单目录是空的」",
+                fr3.ok === true && fr3.pushed === false && /是空的/.test(fr3.message), fr3.message);
+
+            ok("gitBackupStatusText：没备份过 / 成功 / 失败三种文案",
+                P.gitBackupStatusText({ gitBackupLastAt: 0 }) === "还没备份过。" &&
+                /^上次备份：[0-9]{4}-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] · 成功：已强制推送 3 个文件变更$/.test(
+                    P.gitBackupStatusText({ gitBackupLastAt: Date.now(), gitBackupLastOk: true, gitBackupLastMsg: "已强制推送 3 个文件变更" })) &&
+                /· 失败：git push 失败/.test(P.gitBackupStatusText({ gitBackupLastAt: Date.now(), gitBackupLastOk: false, gitBackupLastMsg: "git push 失败：x" })),
+                P.gitBackupStatusText({ gitBackupLastAt: Date.now(), gitBackupLastOk: true, gitBackupLastMsg: "m" }));
+
+            /* 真 git 端到端（临时目录 + 本地 bare 仓库当 remote） */
+            let gitOk = true;
+            try { cp.execFileSync("git", ["--version"], { stdio: "ignore" }); } catch (e) { gitOk = false; }
+            if (!gitOk) {
+                ok("真 git 端到端（跳过：本机没有 git）", true, "");
+            } else {
+                const rv = path.join(tmp, "real", "vault");
+                const wt = path.join(rv, "WL");
+                fs.mkdirSync(path.join(wt, "sub"), { recursive: true });
+                fs.writeFileSync(path.join(wt, "a.md"), "# A\n");
+                fs.writeFileSync(path.join(wt, "sub", "b.md"), "# B\n");
+                const remote = path.join(tmp, "real", "remote.git").replace(/\\/g, "/");
+                cp.execFileSync("git", ["init", "--bare", "-q", remote]);
+                const gd = path.join(rv, ".git-backup");
+                const lsRemote = () => cp.execFileSync("git", ["--git-dir=" + remote, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" })
+                    .trim().split(/\r?\n/).filter(Boolean).sort().join(",");
+                const r1 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                ok("真 git 端到端（首次）：init/config/add/commit/push --force 全过，远端 main 拿到 a.md + sub/b.md；.git-backup 在库根、白名单里没有 .git",
+                    r1.ok === true && r1.changed === true && r1.pushed === true && lsRemote() === "a.md,sub/b.md" &&
+                    fs.existsSync(path.join(rv, ".git-backup")) && !fs.existsSync(path.join(wt, ".git")),
+                    JSON.stringify({ ok: r1.ok, msg: r1.message, ls: lsRemote() }));
+                const r2 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                ok("真 git 端到端（无变更）：changed=false、仍 pushed、文案「无变更」",
+                    r2.ok === true && r2.changed === false && r2.pushed === true && /无变更/.test(r2.message), r2.message);
+                fs.writeFileSync(path.join(wt, "c.md"), "# C\n");
+                const r3 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                const cnt3 = cp.execFileSync("git", ["--git-dir=" + gd, "rev-list", "--count", "HEAD"], { encoding: "utf8" }).trim();
+                ok("真 git 端到端（再改一次）：新 commit 再 force 推，远端出现 c.md，commit 数 2",
+                    r3.ok === true && r3.changed === true && r3.changedCount === 1 && cnt3 === "2" && lsRemote() === "a.md,c.md,sub/b.md",
+                    JSON.stringify({ msg: r3.message, cnt3, ls: lsRemote() }));
+
+                /* 强制覆盖：远端 main 被另一段无关历史改脏，再备份 → 被 --force 覆盖回本地快照 */
+                const other = path.join(tmp, "real", "other");
+                fs.mkdirSync(other, { recursive: true });
+                cp.execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other });
+                cp.execFileSync("git", ["config", "user.email", "t@t"], { cwd: other });
+                cp.execFileSync("git", ["config", "user.name", "t"], { cwd: other });
+                fs.writeFileSync(path.join(other, "zzz.md"), "dirty\n");
+                cp.execFileSync("git", ["add", "-A"], { cwd: other });
+                cp.execFileSync("git", ["commit", "-q", "-m", "dirty"], { cwd: other });
+                cp.execFileSync("git", ["push", "--force", remote, "HEAD:main"], { cwd: other });
+                const dirtyLs = lsRemote();
+                const r4 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                ok("真 git 端到端（强制覆盖）：远端 main 被无关历史改脏（zzz.md）后，再备份被 --force 覆盖回本地快照",
+                    dirtyLs === "zzz.md" && r4.ok === true && lsRemote() === "a.md,c.md,sub/b.md",
+                    JSON.stringify({ dirtyLs, msg: r4.message, ls: lsRemote() }));
+
+                /* 大文件确认框（真 DOM 替身） */
+                let okCalled = 0, cancelCalled = 0;
+                const mk = () => new P.GitBackupConfirmModal(app, [
+                    { rel: "x/big.apk", size: 33.1 * 1048576 },
+                    { rel: "a.mp4", size: 6 * 1048576 },
+                ], 5, () => { okCalled++; }, () => { cancelCalled++; });
+                const m1 = mk();
+                m1.open();
+                const nodes = [];
+                const walkEl = (e) => { nodes.push(e); (e.children || []).forEach(walkEl); };
+                walkEl(m1.contentEl);
+                const txtM = textOf(m1.contentEl);
+                const okBtn = nodes.find((x) => x.tag === "button" && /继续推送/.test(x._text || ""));
+                const cancelBtn = nodes.find((x) => x.tag === "button" && /取消/.test(x._text || ""));
+                okBtn.dispatch("click");
+                const m2 = mk();
+                m2.open();
+                const nodes2 = [];
+                const walkEl2 = (e) => { nodes2.push(e); (e.children || []).forEach(walkEl2); };
+                walkEl2(m2.contentEl);
+                nodes2.find((x) => x.tag === "button" && /取消/.test(x._text || "")).dispatch("click");
+                ok("大文件确认框：标题含个数/阈值、列出文件名与大小、两个按钮；点「继续推送」回调 onOk、点「取消」回调 onCancel",
+                    /2 个大文件（≥ 5 MB）/.test(txtM) && /33\.1 MB/.test(txtM) && /x\/big\.apk/.test(txtM) &&
+                    /6\.0 MB/.test(txtM) && /a\.mp4/.test(txtM) &&
+                    !!okBtn && !!cancelBtn && m1.confirmed === true && okCalled === 1 &&
+                    m2.cancelled === true && cancelCalled === 1,
+                    JSON.stringify([okCalled, cancelCalled, txtM.slice(0, 120)]));
+
+                /* 插件层：vaultBasePath 拿不到时的提示 */
+                const oldNotice = harness.Notice;
+                const notes31 = [];
+                harness.Notice = class { constructor(msg) { notes31.push(String(msg)); } hide() { } };
+                try {
+                    const noBase = await plugin.gitBackupNow();
+                    ok("plugin.gitBackupNow：没有 vaultBasePath（测试替身 / 移动端）→ 返回 null 并 Notice 提示",
+                        noBase === null && notes31.some((x) => /拿不到库的绝对路径/.test(x)), JSON.stringify(notes31));
+
+                    /* 插件层全流程（临时库根 + 白名单 WL + 本地 bare 当 remote） */
+                    const pv = path.join(tmp, "plg", "vault");
+                    const pwt = path.join(pv, "WL");
+                    fs.mkdirSync(pwt, { recursive: true });
+                    fs.writeFileSync(path.join(pwt, "n.md"), "# N\n");
+                    const premote = path.join(tmp, "plg", "remote.git").replace(/\\/g, "/");
+                    cp.execFileSync("git", ["init", "--bare", "-q", premote]);
+                    const adapter = app.vault.adapter;
+                    adapter.getBasePath = () => pv;
+                    const oldWl = plugin.settings.whitelist, oldRepo = plugin.settings.gitBackupRepo, oldBig = plugin.settings.gitBackupBigFileMB;
+                    const oldAt = plugin.settings.gitBackupLastAt, oldOk = plugin.settings.gitBackupLastOk, oldMsg = plugin.settings.gitBackupLastMsg;
+                    try {
+                        plugin.settings.whitelist = ["WL"];
+                        plugin.settings.gitBackupRepo = premote;
+                        plugin.settings.gitBackupBigFileMB = 5;
+                        const pres = await plugin.gitBackupNow();
+                        ok("plugin.gitBackupNow：走通完整备份（真 git），settings 记下时间/成功/文案，Notice 报「GitHub 备份完成」",
+                            !!pres && pres.ok === true && pres.changed === true &&
+                            plugin.settings.gitBackupLastAt > 0 && plugin.settings.gitBackupLastOk === true &&
+                            /已强制推送/.test(plugin.settings.gitBackupLastMsg) &&
+                            notes31.some((x) => /GitHub 备份完成/.test(x)),
+                            JSON.stringify({ ok: pres && pres.ok, msg: plugin.settings.gitBackupLastMsg, notes31 }));
+
+                        /* 有 ≥ 阈值的大文件 → 先弹确认框；点取消不发请求、不记事（阈值调到 1MB，big.bin 2MB） */
+                        plugin.settings.gitBackupBigFileMB = 1;
+                        fs.writeFileSync(path.join(pwt, "big.bin"), Buffer.alloc(2 * 1024 * 1024));
+                        const beforeAt = plugin.settings.gitBackupLastAt;
+                        const pPending = plugin.gitBackupNow();
+                        const mm = plugin.lastGitBackupModal;
+                        const mn = [];
+                        const walkM = (e) => { mn.push(e); (e.children || []).forEach(walkM); };
+                        if (mm) walkM(mm.contentEl);
+                        const mtxt = mm ? textOf(mm.contentEl) : "";
+                        const cancelB = mn.find((x) => x.tag === "button" && /取消/.test(x._text || ""));
+                        if (cancelB) cancelB.dispatch("click");
+                        const pcancel = await pPending;
+                        ok("plugin.gitBackupNow：白名单里有 ≥ 阈值的大文件（big.bin 2MB）→ 弹确认框列清单；点取消 → 返回 null、不更新上次备份时间",
+                            !!mm && /1 个大文件（≥ 1 MB）/.test(mtxt) && /big\.bin/.test(mtxt) && /2\.0 MB/.test(mtxt) &&
+                            !!cancelB && pcancel === null && plugin.settings.gitBackupLastAt === beforeAt,
+                            JSON.stringify({ hasModal: !!mm, mtxt: mtxt.slice(0, 120), pcancel }));
+
+                        /* 再点一次，这次点「继续推送」→ 真的推上去 */
+                        const pOk = plugin.gitBackupNow();
+                        const mm2 = plugin.lastGitBackupModal;
+                        const n2 = [];
+                        const walkM2 = (e) => { n2.push(e); (e.children || []).forEach(walkM2); };
+                        if (mm2) walkM2(mm2.contentEl);
+                        const okB = n2.find((x) => x.tag === "button" && /继续推送/.test(x._text || ""));
+                        if (okB) okB.dispatch("click");
+                        const pres2 = await pOk;
+                        const pls = cp.execFileSync("git", ["--git-dir=" + premote, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" })
+                            .trim().split(/\r?\n/).filter(Boolean).sort().join(",");
+                        ok("plugin.gitBackupNow：确认框点「继续推送」→ 真的带上 big.bin 推上去（含大文件、changed=true）",
+                            !!pres2 && pres2.ok === true && pres2.changed === true && pls === "big.bin,n.md",
+                            JSON.stringify({ ok: pres2 && pres2.ok, msg: pres2 && pres2.message, pls }));
+                    } finally {
+                        plugin.settings.whitelist = oldWl;
+                        plugin.settings.gitBackupRepo = oldRepo;
+                        plugin.settings.gitBackupBigFileMB = oldBig;
+                        plugin.settings.gitBackupLastAt = oldAt;
+                        plugin.settings.gitBackupLastOk = oldOk;
+                        plugin.settings.gitBackupLastMsg = oldMsg;
+                        delete adapter.getBasePath;
+                    }
+                } finally {
+                    harness.Notice = oldNotice;
+                }
+            }
+
+            /* 设置页：GitHub 备份区块 */
+            const origSet31 = harness.Setting;
+            const recs31 = [];
+            class RecSetting31 {
+                constructor(el) { this.el = el; this.name = ""; this.desc = ""; this.buttons = []; this.texts = []; this.toggles = []; recs31.push(this); }
+                setName(n) { this.name = n; return this; }
+                setDesc(d) { this.desc = d; return this; }
+                addButton(cb) {
+                    const b = { text: "", onClick: null, setButtonText(x) { this.text = x; return this; }, setCta() { return this; }, onClick(fn) { this.onClick = fn; return this; } };
+                    cb(b); this.buttons.push(b); return this;
+                }
+                addText(cb) {
+                    const t = { placeholder: "", value: "", onChange: null, setPlaceholder(p) { this.placeholder = p; return this; }, setValue(v) { this.value = v; return this; }, onChange(fn) { this.onChange = fn; return this; } };
+                    cb(t); this.texts.push(t); return this;
+                }
+                addToggle(cb) { const t = { setValue() { return this; }, onChange() { return this; } }; cb(t); this.toggles.push(t); return this; }
+                addSlider(cb) { cb({ setLimits() { return this; }, setValue() { return this; }, setDynamicTooltip() { return this; }, onChange() { return this; } }); return this; }
+                addTextArea(cb) { cb({ setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; }, inputEl: { rows: 0, readOnly: false } }); return this; }
+            }
+            harness.Setting = RecSetting31;
+            try {
+                let stSaved = 0;
+                const stP31 = {
+                    app,
+                    settings: {
+                        whitelist: FilesDiyPlugin.DEFAULT_SETTINGS.whitelist.slice(), gitBackupRepo: "git@github.com:xyblue135/obsidian_data.git",
+                        gitBackupBigFileMB: 5, gitBackupLastAt: 0, gitBackupLastOk: true, gitBackupLastMsg: "",
+                    },
+                    saveSettings: async () => { stSaved++; }, refreshViews: () => { },
+                };
+                const tab31 = new P.FilesDiySettingTab(app, stP31);
+                tab31.display();
+                const recGo = recs31.find((r) => r.name === "立即备份到 GitHub");
+                const recRepo = recs31.find((r) => r.name === "备份仓库");
+                const recBig = recs31.find((r) => r.name === "大文件提示阈值（MB）");
+                const statusEl = tab31.containerEl.children.find((c) => c.hasClass && c.hasClass("qf-gitbackup-status"));
+                ok("设置页：GitHub 备份区块有「立即备份」按钮、「备份仓库」默认地址、「大文件提示阈值（MB）」默认 5、状态行「还没备份过。」",
+                    !!recGo && recGo.buttons.length === 1 && recGo.buttons[0].text === "立即备份" &&
+                    !!recRepo && recRepo.texts.length === 1 && recRepo.texts[0].value === "git@github.com:xyblue135/obsidian_data.git" &&
+                    !!recBig && recBig.texts.length === 1 && recBig.texts[0].value === "5" &&
+                    !!statusEl && textOf(statusEl) === "还没备份过。",
+                    JSON.stringify([!!recGo, !!recRepo, !!recBig, !!statusEl, statusEl ? textOf(statusEl) : ""]));
+                await recBig.texts[0].onChange("8");
+                await recRepo.texts[0].onChange("  ");
+                ok("设置页：阈值改 8 写入 settings；备份仓库留空回退默认地址；都有保存",
+                    stP31.settings.gitBackupBigFileMB === 8 && stP31.settings.gitBackupRepo === "git@github.com:xyblue135/obsidian_data.git" && stSaved >= 2,
+                    JSON.stringify([stP31.settings.gitBackupBigFileMB, stP31.settings.gitBackupRepo, stSaved]));
+            } catch (e) {
+                ok("设置页 4.23 检查", false, String((e && e.message) || e));
+            } finally {
+                harness.Setting = origSet31;
+            }
+
+            /* 样式 */
+            try {
+                const css = fs.readFileSync(require("path").join(__dirname, "..", "styles.css"), "utf8");
+                ok("styles.css：.qf-gitbackup-biglist 与 .qf-gitbackup-btns 在位",
+                    /\.modal-content \.qf-gitbackup-biglist\s*\{/.test(css) && /\.modal-content \.qf-gitbackup-btns\s*\{/.test(css), "");
+            } catch (e) {
+                ok("styles.css 4.23 检查（抛错）", false, String((e && e.message) || e));
+            }
+        } finally {
+            try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { }
         }
     }
 

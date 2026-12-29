@@ -27,7 +27,7 @@ VAULT = os.environ.get("QF_VAULT_ROOT", r"D:\0000\deskbox_control\grid_4\obsidia
 ROOT = os.path.join(VAULT, "00-files-diy-files-diy-files-diy-files-diy")
 
 KEYS = [
-    "status", "visibility", "updated", "token_count",
+    "status", "visibility", "created", "token_count",
     "AI_last_verified", "AI_title", "AI_tags", "AI_freshness",
     "AI_technical_depth", "AI_freshness_note",
     "AI_summary_short", "AI_summary_long", "AI_take", "AI_qa",
@@ -79,8 +79,8 @@ def check_schema(meta):
         err("status", "只能是 完成 / 未完成，实际 %r" % (meta["status"],))
     if "visibility" in meta and meta["visibility"] not in VIS:
         err("visibility", "只能是 开放 / 私密，实际 %r" % (meta["visibility"],))
-    if "updated" in meta and not is_iso(meta["updated"]):
-        err("updated", "要 ISO 8601（毫秒 + 时区），实际 %r" % (meta["updated"],))
+    if "created" in meta and not is_iso(meta["created"]):
+        err("created", "要 ISO 8601（毫秒 + 时区），实际 %r" % (meta["created"],))
     if "token_count" in meta and not (is_int(meta["token_count"]) and meta["token_count"] >= 0):
         err("token_count", "要非负整数（JSON 数字），实际 %r" % (meta["token_count"],))
     if "AI_technical_depth" in meta:

@@ -1,7 +1,7 @@
 {
   "id": "00_xyblue135-docs-nav",
   "name": "xyblue135 · 知识库导航",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "minAppVersion": "1.5.0",
   "description": "【xyblue135 开源插件】平铺矩形树图浏览知识库：方向 → 小组长（角标）→ 技能簇（小色块）全部同屏铺开，不跳页不重排；既是技能树也是学习树（虚线浅块 = 建议学习，可开关），点任意块在右侧看详情与代表笔记；可导出技能清单 / 学习清单 / 文章精简内容（AI 标题、短摘要、长摘要可选）。元数据读每篇 files/metadata.json，纯 DOM 自绘无需联网。",
   "author": "xyblue135",

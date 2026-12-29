@@ -107,9 +107,9 @@ function ok(name, cond, detail) {
     ok("canonicalMeta 对已迁移数据幂等",
         metas.every((m) => JSON.stringify(P.canonicalMeta(m)) === JSON.stringify(m)),
         "0 篇变化");
-    ok("updated 全部是 ISO 8601（AI_last_verified 允许 null）",
-        metas.every((m) => P.isIsoStamp(m.updated) && (m.AI_last_verified == null || P.isIsoStamp(m.AI_last_verified))),
-        metas.filter((m) => !P.isIsoStamp(m.updated)).length + " 篇 updated 异常");
+    ok("created 全部是 ISO 8601（AI_last_verified 允许 null）",
+        metas.every((m) => P.isIsoStamp(m.created) && (m.AI_last_verified == null || P.isIsoStamp(m.AI_last_verified))),
+        metas.filter((m) => !P.isIsoStamp(m.created)).length + " 篇 created 异常");
     const cntShape = { title: 0, tags: 0, qa: 0, take: 0, verified: 0 };
     let shapeBad = 0;
     for (const m of metas) {

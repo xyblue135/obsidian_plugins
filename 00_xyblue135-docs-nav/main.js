@@ -486,7 +486,7 @@ function fmtWan(n) {
 }
 /* Token 口径（与 files-diy 的 token_count 同一倍率）：
  *   内容 Token = 每篇 md 正文去掉 frontmatter 后字符数 × 0.55（即 metadata 里的 token_count）；
- *   元数据 Token = 每篇 files/metadata.json 完整 JSON（紧凑序列化，含 updated 时间等全部键）字符数 × 0.55。 */
+ *   元数据 Token = 每篇 files/metadata.json 完整 JSON（紧凑序列化，含 created 时间等全部键）字符数 × 0.55。 */
 function codePointCount(s) {
     let n = 0;
     for (const _ of String(s == null ? "" : s)) n++;
@@ -554,7 +554,7 @@ async function buildData(app, settings) {
                         f: String(fm["AI_freshness"] || ""),
                         s: String(fm["status"] || ""),
                         vi: String(fm["visibility"] || ""),
-                        u: String(fm["updated"] || ""),
+                        u: String(fm["created"] || ""),
                         t: tags,
                         ti: titles.length ? titles[0].slice(0, 80) : "",
                         sm: String(fm["AI_summary_short"] || "").slice(0, 180),
@@ -1167,7 +1167,7 @@ class NavView extends obsidian_1.ItemView {
             '<span class="xy-nav-chip">' + esc(this.data.rootLabel) + '</span>' +
             '<span class="xy-nav-chip" title="白名单目录下所有 .md 笔记（含未完成）">文章 ' + s.all + '</span>' +
             '<span class="xy-nav-chip" title="所有 md 正文的 token：每篇按 files-diy 口径（去掉 frontmatter 后字符数 × 0.55）估算，即各篇 token_count 之和">内容 Token ' + fmtWan(s.tokContent) + '</span>' +
-            '<span class="xy-nav-chip" title="所有元数据的 token：每篇 files/metadata.json 完整 14 键 JSON（含 updated 时间等）字符数 × 0.55 后求和">元数据 Token ' + fmtWan(s.tokMeta) + '</span>' +
+            '<span class="xy-nav-chip" title="所有元数据的 token：每篇 files/metadata.json 完整 14 键 JSON（含 created 时间等）字符数 × 0.55 后求和">元数据 Token ' + fmtWan(s.tokMeta) + '</span>' +
             '<span class="xy-nav-chip" title="metadata.json 的 status 为「未完成 / undone」的文章数">未完成 ' + s.todo + '</span>' +
             '<span class="xy-nav-chip" title="metadata.json 的 AI_freshness 为「部分可用 / 不可用（过时）」的文章数">需复核 ' + s.stale + '</span>' +
             '<span class="xy-nav-chip" title="status 完成的文章里，按 AI_tags 归并出的技能簇数">技能簇 ' + this.data.skill.clusters.length + '</span>' +
@@ -1342,7 +1342,7 @@ class NavView extends obsidian_1.ItemView {
             '<span class="xy-nav-badge">深度 ' + (d.d == null ? "—" : d.d) + "</span>" +
             '<span class="xy-nav-badge">内容 ' + (d.v || 0) + "</span>" +
             '<span class="xy-nav-badge">元数据 ' + (d.mt || 0) + "</span>" +
-            '<span class="xy-nav-badge">更新 ' + fmtDate(d.u) + "</span></div>";
+            '<span class="xy-nav-badge">创建 ' + fmtDate(d.u) + "</span></div>";
         if (d.t && d.t.length)
             h += '<div class="xy-nav-detail-row">' + d.t.map((t) => '<span class="xy-nav-badge">' + esc(t) + "</span>").join("") + "</div>";
         if (d.sm) h += '<div class="xy-nav-detail-sm">' + esc(d.sm) + "</div>";
@@ -1364,7 +1364,7 @@ class NavView extends obsidian_1.ItemView {
             '<span class="xy-nav-badge">方向：' + esc(c.track) + "</span>" +
             (c.group ? '<span class="xy-nav-badge">小组：' + esc(c.group) + "</span>" : "") +
             '<span class="xy-nav-badge">均深 ' + c.avgDepth + "</span>" +
-            '<span class="xy-nav-badge">最近更新 ' + fmtDate(c.last) + "</span></div>";
+            '<span class="xy-nav-badge">最近创建 ' + fmtDate(c.last) + "</span></div>";
         const docs = c.docs || [];
         h += '<div class="xy-nav-detail-path" style="margin-top:8px;">代表笔记（' + docs.length + " 篇，点击直接打开）：</div>";
         for (let i = 0; i < docs.length && i < 20; i++) {

@@ -40,7 +40,7 @@
 | --- | --- |
 | 文章 | 白名单下所有 `.md`（含未完成） |
 | 内容 Token | 所有 md 正文的 token：每篇按 files-diy 口径（去掉 frontmatter 后字符数 × 0.55）估算，即各篇 `token_count` 之和 |
-| 元数据 Token | 所有元数据的 token：每篇 `files/metadata.json` 完整 14 键 JSON（含 `updated` 时间等）紧凑序列化的字符数 × 0.55 后求和 |
+| 元数据 Token | 所有元数据的 token：每篇 `files/metadata.json` 完整 14 键 JSON（含 `created` 时间等）紧凑序列化的字符数 × 0.55 后求和 |
 | 未完成 | `status` 为「未完成 / undone」的篇数 |
 | 需复核 | `AI_freshness` 为「部分可用 / 不可用（过时）」的篇数 |
 | 技能簇 | 完成文章里按 `AI_tags` 归并出的簇数 |

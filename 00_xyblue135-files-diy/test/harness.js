@@ -309,6 +309,7 @@ class Plugin {
         this.manifest = manifest || { dir: "plugins/00_xyblue135-files-diy" };
         this._data = {};
         this._views = {};
+        this._domEvents = [];
     }
     async loadData() { return this._data; }
     async saveData(d) { this._data = d; }
@@ -317,6 +318,7 @@ class Plugin {
     addSettingTab() { }
     registerEvent() { }
     registerView(type, cb) { this._views[type] = cb; }
+    registerDomEvent(el, type, cb, opts) { this._domEvents.push({ el, type, cb, opts }); }
 }
 
 /* 假 leaf：setViewState 时用插件注册的构造器建 view 并跑 onOpen */
@@ -371,8 +373,16 @@ class Setting {
     addToggle(cb) { cb({ setValue() { return this; }, onChange() { return this; } }); return this; }
 }
 
+/* requestUrl 替身：离线测试不联网，默认直接拒；测 AI 问答时由用例设置 harness.__requestUrl。
+ * 用法：harness.__requestUrl = async (opts) => ({ status: 200, json: {...} }); 用完清回 null */
+function requestUrl(opts) {
+    const fn = module.exports.__requestUrl;
+    if (typeof fn === "function") return Promise.resolve(fn(opts));
+    return Promise.reject(new Error("测试替身：未设置 __requestUrl（离线测试不联网）"));
+}
+
 module.exports = {
     Modal, Plugin, PluginSettingTab, Setting, ItemView, Menu, Notice, setIcon, makeEl, FakeLeaf,
-    FakeVault, FakeMetadataCache, FakeTFile, FakeFolder,
+    FakeVault, FakeMetadataCache, FakeTFile, FakeFolder, requestUrl, __requestUrl: null,
     parseFrontmatter, walkMd, VAULT_ROOT,
 };
