@@ -2,6 +2,15 @@
 
 本文件记录 xyblue135 · files-diy 的版本变更；README 只介绍插件用法。
 
+## 4.24.1（2026-12-30）00-rag 纳入整库备份（用户移除 .gitignore 黑名单）+ 公开仓路径改名
+
+- **为什么**：用户 2026-12-30 把库根 `.gitignore` 里的 `00-rag/` 删掉，让 RAG 模型与索引也跟着整库备份（63MB：22.9MB `model_quantized.onnx`、15.9MB `vectors.f32`、12.1MB `ort-wasm-simd-threaded.wasm`、7.8MB `chunks.json`）。插件 4.24.0 的 `GIT_BACKUP_IGNORE_DIRS` 还把 `00-rag` 写死在扫描跳过列表里 → 大文件确认框不会提示这 4 个文件，和实际推送范围不一致。
+- **改动**：`GIT_BACKUP_IGNORE_DIRS` 去掉 `"00-rag"`（保留 `.git` / `.git-backup` / `.git-backup.old` / `.trash` / `node_modules`）；设置页文案改「文章目录 + .obsidian 配置与插件 + 00-rag 模型与索引；.trash 等按库根 .gitignore 排除」；首次体积提示 380MB → 440MB；库根 `.gitignore` 头注释同步（备份内容含 00-rag）。
+- **公开仓路径改名（2026-12-30）**：用户把 `grid_4/_gits` 改名为 `grid_4/obsidian_plugins`、远端改名 `xyblue135/obsidian_plugins`；git-dir 再简化为 `grid_4/obsidian_plugins/repo.git`（原来那层 `xyblue135-obsidian-plugins.git` 去掉了）。同步改了三处：① 目录改名；② 全局别名 `git config --global alias.pub '!git --git-dir="D:/0000/deskbox_control/grid_4/obsidian_plugins/repo.git"'`；③ git-dir 的 `remote.origin.url` = `git@github.com:xyblue135/obsidian_plugins.git`。**以后再手动搬这个目录，这三处要一起改**（`core.worktree` 指回 `.obsidian/plugins` 是绝对路径，不随 git-dir 挪动）。
+- **说明文件**：`grid_4/obsidian_plugins/README.txt` 写明这层只有 git 数据库（objects/refs/logs… 看着乱是正常的），插件真实文件在 `obsidian_data/.obsidian/plugins/`，以及 `git pub` 用法。
+- **测试**：第 31 节常量与 `scanBigFiles` 断言随改（00-rag 不再被跳过；实测库 ≥5MB 命中 6 个：33.1MB apk、22.9MB onnx、15.9MB vectors、12.1MB wasm、7.8MB chunks、6.0MB mp4）。
+- **实测备份**：整库快照含 `00-rag/`，`push --force` 到 `xyblue135/obsidian_data`（提交与耗时见当日工作日志）。
+
 ## 4.24.0（2026-12-29）GitHub 备份改整库：.git 落库根，文章 + .obsidian 插件与配置一起备份
 
 - **为什么**：用户要把「文章 + 插件」一起备份，`.git` 就放在仓库根 `obsidian_data/`；同时插件要开源（`xyblue135/xyblue135-obsidian-plugins`），但 `.obsidian/plugins/.git` 嵌在备份目录里会被 `git add` 当成 embedded repo（只记一条 gitlink，插件文件实际进不了备份）。解法：公开仓的 git-dir 外置到库外（`grid_4/_gits/xyblue135-obsidian-plugins.git`，`core.worktree` 指回 `.obsidian/plugins`，用全局别名 `git pub …` 操作），vault 里只剩库根一层 `.git`。

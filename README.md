@@ -7,7 +7,7 @@ xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个�
 >
 > 文章与插件现在一起放在**私有**整库备份仓 `xyblue135/obsidian_data` 里（`.git` 在库根，
 > 2026-12-29 起文章目录 + `.obsidian` 配置与插件整库快照备份）；本公开仓只挑插件源码。
-> 本公开仓的 git-dir **外置**在库外（`grid_4/_gits/xyblue135-obsidian-plugins.git`），
+> 本公开仓的 git-dir **外置**在库外（`grid_4/obsidian_plugins/repo.git`，远端 `xyblue135/obsidian_plugins`），
 > 工作树共用 vault 里的 `.obsidian/plugins/` —— vault 里不再嵌套 `.git`，日常用全局别名
 > `git pub status / add -A / commit -m … / push origin main` 操作（即 `git --git-dir=<外置目录>`）。
 > **忽略规则随 git-dir 外置放在它的 `info/exclude` 里，本仓库工作树里没有 `.gitignore`**
@@ -26,7 +26,7 @@ xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个�
 │   ├── themes/              # 第三方主题
 │   └── *.json               # Obsidian 本体个人配置
 ├── .trash/                  # Obsidian 废纸篓（私有备份仓忽略）
-├── 00-rag/                  # RAG 索引与模型（可重建，私有备份仓忽略）
+├── 00-rag/                  # RAG 索引与模型（2026-12-30 起私有备份仓也一起备份）
 ├── 00-files-diy-.../         # 文章 + 附件（私有备份仓的主要备份内容）
 └── .git/                    # 私有整库备份仓 obsidian_data（work-tree = 整个 vault）
 ```
@@ -47,7 +47,7 @@ xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个�
 | `00_xyblue135-files-hider` | 1.0.2 | 右键视觉隐藏指定文件夹，不影响搜索与其他插件访问 |
 | `00_xyblue135-image-zoom` | 1.4.4 | Shift + 滚轮临时调整正文图片尺寸，并提供可配置相框 |
 | `00_xyblue135-metadata-ai` | 0.10.3 | 用 OpenAI 兼容 API 维护 AI 摘要 / 标签 / 技术深度 / 时效性等 frontmatter 字段；**含模板补全**（新建笔记自动补齐缺失字段） |
-| `00_xyblue135-files-diy` | 4.24.0 | 左侧栏干净目录树（白名单自治）：只列 `.md`、隐藏每篇的 `files/` 目录（附件 + `metadata.json`）；**4.0.0 起文章 md 不再有任何 frontmatter，14 键元数据全部存在 `files/metadata.json`**（新建/导入/复制/token 重算都走 JSON）；压平同名目录、空目录也露出；拼音首字母 + 结构条件剪枝（`/分类` `#标签` `@undone` `@缺元` `@未知键` `@格式` `@缺键` `@名字` `@异名` `@空目录` `@最近`），目录右侧「命中/总数」；命令条分「文章结构判断 / 文章内容判断」两组 + 最近打开；右键创建文件夹 / 新建笔记（空正文 + 14 键模板写进 `files/metadata.json`）/ 让 AI 建议目录 / 删除 / 复制文章；**含 14 键元数据格式校验、名字格式校验（md 文件名 + 目录名，禁空格与保留字符）与 `token_count` 自动统计**；**4.2.0 右侧栏元数据面板（和大纲同级）：显示当前文章的只读元数据（可展开长字段），点「编辑」就地改 14 键写回 `files/metadata.json`（不碰 md 正文、不往正文插 DOM）**；**4.3.0 元数据 schema 2：`AI_title` / `AI_tags` 为字符串数组、`AI_qa` 为 `{q,a}` 数组、`AI_take` 去旧前缀、`created` / `AI_last_verified` 为 ISO 8601、`AI_freshness` 为 `fresh/partial/stale` 枚举，写盘统一 canonical JSON（旧格式读取时自动升级）**；**4.18.0 AI 问答：AI · RAG 页顶栏 AI 打开后先本地 RAG 检索，再把命中片段交本机 Ollama `/api/chat` 作答（`[n]` 引用对应卡片编号；地址 / 模型 / num_ctx / 深度思考 / 参考篇数 / 字数上限可配，带测试连接）；4.19.0 顶栏改三行（搜索框一行 + RAG 行：RAG 开关 / 重建RAG / 齿轮 + AI 行：AI 开关），RAG / AI 开关带绿红连通性指示灯（绿框正常、红框不通且开不起来，开且连通才绿实心），RAG 变持久化开关（`ragEnabled` 默认开，关掉或未就绪时回车走纯 AI 不查笔记），重建RAG 去紫色描边；4.20.0 两段 system 提示词可在设置里自定义（空=默认），回答块加「重新生成」（不重检索）与思考过程折叠；4.21.0 AI 行加「流式」（默认关，逐字）+「元数据」（默认开，关掉只喂正文）两个开关，撤回时效注入，规格见 docs/RAG-SPEC.md；4.22.0 结果区加一行耗时（RAG 流程 + AI 主流程两段，不算总时间）；4.23.0 设置页加「GitHub 备份」（白名单目录强制推送到私有仓，调本机 git+SSH，推前扫大文件确认）；4.24.0 改整库备份（.git 落库根，文章 + .obsidian 配置与插件一起备份，排除 00-rag/.trash；发现嵌套仓库直接报错）** |
+| `00_xyblue135-files-diy` | 4.24.1 | 左侧栏干净目录树（白名单自治）：只列 `.md`、隐藏每篇的 `files/` 目录（附件 + `metadata.json`）；**4.0.0 起文章 md 不再有任何 frontmatter，14 键元数据全部存在 `files/metadata.json`**（新建/导入/复制/token 重算都走 JSON）；压平同名目录、空目录也露出；拼音首字母 + 结构条件剪枝（`/分类` `#标签` `@undone` `@缺元` `@未知键` `@格式` `@缺键` `@名字` `@异名` `@空目录` `@最近`），目录右侧「命中/总数」；命令条分「文章结构判断 / 文章内容判断」两组 + 最近打开；右键创建文件夹 / 新建笔记（空正文 + 14 键模板写进 `files/metadata.json`）/ 让 AI 建议目录 / 删除 / 复制文章；**含 14 键元数据格式校验、名字格式校验（md 文件名 + 目录名，禁空格与保留字符）与 `token_count` 自动统计**；**4.2.0 右侧栏元数据面板（和大纲同级）：显示当前文章的只读元数据（可展开长字段），点「编辑」就地改 14 键写回 `files/metadata.json`（不碰 md 正文、不往正文插 DOM）**；**4.3.0 元数据 schema 2：`AI_title` / `AI_tags` 为字符串数组、`AI_qa` 为 `{q,a}` 数组、`AI_take` 去旧前缀、`created` / `AI_last_verified` 为 ISO 8601、`AI_freshness` 为 `fresh/partial/stale` 枚举，写盘统一 canonical JSON（旧格式读取时自动升级）**；**4.18.0 AI 问答：AI · RAG 页顶栏 AI 打开后先本地 RAG 检索，再把命中片段交本机 Ollama `/api/chat` 作答（`[n]` 引用对应卡片编号；地址 / 模型 / num_ctx / 深度思考 / 参考篇数 / 字数上限可配，带测试连接）；4.19.0 顶栏改三行（搜索框一行 + RAG 行：RAG 开关 / 重建RAG / 齿轮 + AI 行：AI 开关），RAG / AI 开关带绿红连通性指示灯（绿框正常、红框不通且开不起来，开且连通才绿实心），RAG 变持久化开关（`ragEnabled` 默认开，关掉或未就绪时回车走纯 AI 不查笔记），重建RAG 去紫色描边；4.20.0 两段 system 提示词可在设置里自定义（空=默认），回答块加「重新生成」（不重检索）与思考过程折叠；4.21.0 AI 行加「流式」（默认关，逐字）+「元数据」（默认开，关掉只喂正文）两个开关，撤回时效注入，规格见 docs/RAG-SPEC.md；4.22.0 结果区加一行耗时（RAG 流程 + AI 主流程两段，不算总时间）；4.23.0 设置页加「GitHub 备份」（白名单目录强制推送到私有仓，调本机 git+SSH，推前扫大文件确认）；4.24.0 改整库备份（.git 落库根，文章 + .obsidian 配置与插件一起备份，排除 .trash；发现嵌套仓库直接报错）；4.24.1 起 00-rag 模型与索引也纳入备份** |
 | `00_xyblue135-theme` | 1.1.2 | 无需写 CSS 即可自定义背景 / 文字 / 链接 / 标题 / 代码 / 标签等样式 |
 | `00_xyblue135-video-triage` | 0.1.2 | B 站链接 → 字幕 → 要点 → 知识库比对 → 三档判定 → 自动写信箱笔记 |
 

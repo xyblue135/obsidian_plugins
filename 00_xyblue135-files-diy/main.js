@@ -7264,13 +7264,14 @@ class FilesDiyModal extends obsidian_1.Modal {
  * 不走 GitHub API、不存 token：插件只调本机 git（child_process.execFile），认证交给本机已配好的 SSH key。
  * 每次都是 `push --force origin HEAD:main` —— 需求方会频繁改，远端只当快照，不保留旧历史。
  * 4.24.0 起：.git 就在库根，work-tree = 整个库（白名单文章 + .obsidian 配置与插件一起备份）；
- * 排除项写在库根 .gitignore（.trash/、00-rag/ 可重建的索引模型），add -A 自动跳过。
+ * 4.24.1 起：00-rag/（RAG 模型与索引）也随整库一起备份（用户移除了 .gitignore 里的黑名单），大文件扫描不再跳过它。
+ * 排除项以库根 .gitignore 为准（.trash/ 等），add -A 自动跳过。
  * 推之前先扫大文件（≥ gitBackupBigFileMB，默认 5MB）弹窗列清单让用户确认（GitHub 单文件上限 100MB）。 */
 
 const GIT_BACKUP_DEFAULT_REPO = "git@github.com:xyblue135/obsidian_data.git";
 const GIT_BACKUP_GITDIR_NAME = ".git";
-/* 扫大文件时跳过的目录（和库根 .gitignore 的排除项一致：git 自家目录、回收站、可重建的 RAG 索引/模型） */
-const GIT_BACKUP_IGNORE_DIRS = [".git", ".git-backup", ".git-backup.old", ".trash", "00-rag", "node_modules"];
+/* 扫大文件时跳过的目录（git 自家目录 / 回收站 / 依赖目录；库根 .gitignore 里的排除项由 git add 自己处理） */
+const GIT_BACKUP_IGNORE_DIRS = [".git", ".git-backup", ".git-backup.old", ".trash", "node_modules"];
 const GIT_BACKUP_BIG_MB = 5;
 const GIT_BACKUP_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 const GIT_BACKUP_PUSH_TIMEOUT_MS = 15 * 60 * 1000;
@@ -7287,7 +7288,7 @@ function gitBackupPaths(vaultRoot, whitelist) {
     };
 }
 
-/* 扫整库（跳过 .git / .trash / 00-rag 等）里 ≥ minBytes 的文件，按大小降序（只读，不改任何文件） */
+/* 扫整库（跳过 .git / .trash 等，含 00-rag）里 ≥ minBytes 的文件，按大小降序（只读，不改任何文件） */
 function scanBigFiles(root, minBytes) {
     const fs = nodeRequire("fs"), path = nodeRequire("path");
     const out = [];
@@ -7542,14 +7543,14 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "GitHub 备份" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "把整个知识库快照推到 GitHub 私有仓库（文章目录 + .obsidian 配置与插件；.trash / 00-rag 除外，见库根 .gitignore）。" +
+            "把整个知识库快照推到 GitHub 私有仓库（文章目录 + .obsidian 配置与插件 + 00-rag 模型与索引；.trash 等按库根 .gitignore 排除）。" +
             "调本机 git + 你已配好的 SSH key，不存 token；" +
             "每次都是强制推送覆盖远端 main（远端只当快照，不留旧历史）。.git 就在库根。只有桌面端可用。"
         );
 
         new obsidian_1.Setting(containerEl)
             .setName("立即备份到 GitHub")
-            .setDesc("把整个库推一次（首次要打全部对象，约 380MB 可能要 2 分钟）。推之前会扫 ≥ " +
+            .setDesc("把整个库推一次（首次要打全部对象，约 440MB 可能要 2 分钟）。推之前会扫 ≥ " +
                 (Number(this.plugin.settings.gitBackupBigFileMB) || GIT_BACKUP_BIG_MB) + " MB 的大文件并弹框列出来确认。")
             .addButton((b) => b.setButtonText("立即备份").setCta().onClick(() => {
                 this.plugin.gitBackupNow().catch((e) => new obsidian_1.Notice("GitHub 备份失败：" + ((e && e.message) || e)));

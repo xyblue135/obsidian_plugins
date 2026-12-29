@@ -5287,9 +5287,10 @@ function textOf(el) {
                 P.DEFAULT_SETTINGS.gitBackupBigFileMB === 5 && P.DEFAULT_SETTINGS.gitBackupLastAt === 0,
                 JSON.stringify([P.DEFAULT_SETTINGS.gitBackupRepo, P.DEFAULT_SETTINGS.gitBackupBigFileMB]));
 
-            ok("4.24.0 常量：git 目录名是 .git（不再 .git-backup），大文件扫描跳过 .git/.trash/00-rag",
+            ok("4.24.1 常量：git 目录名是 .git（不再 .git-backup），大文件扫描跳过 .git/.trash 等，但不再跳过 00-rag（随整库备份）",
                 P.GIT_BACKUP_GITDIR_NAME === ".git" &&
-                [".git", ".git-backup", ".git-backup.old", ".trash", "00-rag", "node_modules"].every((d) => P.GIT_BACKUP_IGNORE_DIRS.indexOf(d) >= 0),
+                [".git", ".git-backup", ".git-backup.old", ".trash", "node_modules"].every((d) => P.GIT_BACKUP_IGNORE_DIRS.indexOf(d) >= 0) &&
+                P.GIT_BACKUP_IGNORE_DIRS.indexOf("00-rag") < 0,
                 JSON.stringify([P.GIT_BACKUP_GITDIR_NAME, P.GIT_BACKUP_IGNORE_DIRS]));
 
             const gp = P.gitBackupPaths("D:/x/obsidian_data/", ["00-files-diy-files-diy-files-diy-files-diy"]);
@@ -5298,7 +5299,7 @@ function textOf(el) {
                 gp.gitDir === path.join("D:/x/obsidian_data", ".git") && P.gitBackupPaths("", ["a"]) === null,
                 JSON.stringify(gp));
 
-            /* scanBigFiles：阈值过滤 + 降序 + 相对路径斜杠 + 跳 .git / 00-rag / .trash */
+            /* scanBigFiles：阈值过滤 + 降序 + 相对路径斜杠 + 跳 .git / .trash；00-rag 不再跳过 */
             const scanRoot = path.join(tmp, "scan", "WL");
             fs.mkdirSync(path.join(scanRoot, "sub"), { recursive: true });
             fs.writeFileSync(path.join(scanRoot, "small.md"), "x".repeat(100));
@@ -5311,9 +5312,10 @@ function textOf(el) {
             fs.mkdirSync(path.join(scanRoot, ".trash"), { recursive: true });
             fs.writeFileSync(path.join(scanRoot, ".trash", "old.bin"), Buffer.alloc(30000));
             const bigs = P.scanBigFiles(scanRoot, 1000);
-            ok("scanBigFiles：阈值过滤、按大小降序、相对路径用 /、跳过 .git / 00-rag / .trash",
-                bigs.length === 2 && bigs[0].rel === "sub/big.bin" && bigs[0].size === 9000 &&
-                bigs[1].rel === "mid.bin" && bigs[1].size === 3000, JSON.stringify(bigs));
+            ok("scanBigFiles：阈值过滤、按大小降序、相对路径用 /、跳过 .git / .trash、包含 00-rag（4.24.1）",
+                bigs.length === 3 && bigs[0].rel === "00-rag/models/m.onnx" && bigs[0].size === 40000 &&
+                bigs[1].rel === "sub/big.bin" && bigs[1].size === 9000 &&
+                bigs[2].rel === "mid.bin" && bigs[2].size === 3000, JSON.stringify(bigs));
 
             /* gitBackupRun（假 run）：命令序列 */
             const fkWt = path.join(tmp, "fk", "WL");
