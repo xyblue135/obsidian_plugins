@@ -2,6 +2,16 @@
 
 本文件记录 xyblue135 · files-diy 的版本变更；README 只介绍插件用法。
 
+## 4.24.0（2026-12-29）GitHub 备份改整库：.git 落库根，文章 + .obsidian 插件与配置一起备份
+
+- **为什么**：用户要把「文章 + 插件」一起备份，`.git` 就放在仓库根 `obsidian_data/`；同时插件要开源（`xyblue135/xyblue135-obsidian-plugins`），但 `.obsidian/plugins/.git` 嵌在备份目录里会被 `git add` 当成 embedded repo（只记一条 gitlink，插件文件实际进不了备份）。解法：公开仓的 git-dir 外置到库外（`grid_4/_gits/xyblue135-obsidian-plugins.git`，`core.worktree` 指回 `.obsidian/plugins`，用全局别名 `git pub …` 操作），vault 里只剩库根一层 `.git`。
+- **备份范围**：`gitBackupPaths(vaultRoot)` → `gitDir = <库根>/.git`、`workTree = <库根>`（白名单不再影响备份范围）；`GIT_BACKUP_GITDIR_NAME` 从 `.git-backup` 改 `.git`；`scanBigFiles` 跳过 `GIT_BACKUP_IGNORE_DIRS = [.git, .git-backup, .git-backup.old, .trash, 00-rag, node_modules]`（和库根 `.gitignore` 对得上，`00-rag/` 63MB 模型+索引不扫也不推）。
+- **嵌套仓库防御**：`gitBackupRun` 在 init 之前检查 `<workTree>/.obsidian/plugins/.git` 是否存在，存在就直接失败并提示「挪到库外（外置 git-dir）」，不再静默把插件记成 gitlink。
+- **文案/入口**：设置页「GitHub 备份」说明改成整库（文章目录 + .obsidian 配置与插件；.trash / 00-rag 除外，见库根 .gitignore；.git 就在库根）；命令名改「备份到 GitHub（整库快照强制推送到远程）」；空库提示改「库是空的，没有可备份的文件」；`gitBackupNow()` 改 `gitBackupPaths(base)`。
+- **测试**：第 31 节随改并新增 3 条（4.24.0 常量、`gitBackupPaths` 整库、嵌套 `.git` 防御）；真 git 端到端改成库根建 `.git`：远端拿到 `WL/a.md`、`.obsidian/plugins/00_test/main.js` 与 `data.json`，`00-rag/`、`.trash/` 被忽略；插件层断言同步。总 **780 / 787**（余 7 条旧基线）。
+- **实测迁移（2026-12-29）**：公开仓补提交 `42d8044`（files-diy 4.23.0 + docs-nav 0.5.7 + 清理已退役/已删插件目录）→ `git pub push`；`mv .obsidian/plugins/.git` 到 `grid_4/_gits/xyblue135-obsidian-plugins.git` 并写 `core.worktree` + 全局别名 `git pub`；库根 `git init -b main` + `.gitignore` → add 4273 文件 → commit `b0231a3` → `push --force`（116s）；旧 `.git-backup`（525MB）删除；新 `.git` 约 343MB（排除 00-rag 后整库 378MB）。内部文档 `docs/`、`AI-RAG改进清单.md` 进私有库、不进公开仓（公开 `.gitignore` 排除）；`data.json` 保留在私有库（仓库必须保持私有）。
+- **文档**：`README.md`、`plugins/README.md`、`manifest.json` 4.24.0；`plugins/.gitignore` 头部补外置 git-dir 说明。
+
 ## 4.23.0（2026-12-29）GitHub 备份：白名单目录快照强制推送到私有仓
 
 - **为什么**：用户要把白名单目录（`00-files-diy-files-diy-files-diy-files-diy`，757 篇 / 4151 个文件 / 362MB）备份到自己的私有仓 `xyblue135/obsidian_data`。需求：每次都强制推送（频繁改）、大文件全收但推之前要有检查提醒。

@@ -119,9 +119,9 @@ const DEFAULT_SETTINGS = {
     aiStream: false,            // 4.21.0 流式输出开关（顶栏 AI 行「流式」，默认关）；开了逐字显示回答
     aiUseMeta: true,            // 4.21.0 元数据读取总开关（顶栏 AI 行「元数据」，默认开）；关掉后 AI 不读 metadata.json 的元数据块
 
-    /* ---- GitHub 备份（4.23.0）----
-     * 把白名单目录整个快照强制推送到 GitHub 私有仓（默认 git@github.com:xyblue135/obsidian_data.git）。
-     * 调本机 git + 已配好的 SSH key，不存 token；git 目录在库根 .git-backup（不在白名单、不进索引）。
+    /* ---- GitHub 备份（4.23.0 起；4.24.0 改整库）----
+     * 把整个知识库快照强制推送到 GitHub 私有仓（默认 git@github.com:xyblue135/obsidian_data.git）。
+     * 调本机 git + 已配好的 SSH key，不存 token；.git 在库根，work-tree = 整个库（文章 + .obsidian 配置与插件）。
      * gitBackupLastAt = 上次备份时间（ms，0 = 没备份过）；LastOk / LastMsg 记上次结果给设置页状态行用。 */
     gitBackupRepo: "git@github.com:xyblue135/obsidian_data.git",
     gitBackupBigFileMB: 5,      // 推送前扫大文件的阈值（MB）：有就弹框列清单让你确认
@@ -7259,35 +7259,35 @@ class FilesDiyModal extends obsidian_1.Modal {
 
 /* ---------------- 设置 ---------------- */
 
-/* ---------------- GitHub 备份（4.23.0） ----------------
- * 把白名单目录整个快照推到 GitHub 私有仓库（默认 git@github.com:xyblue135/obsidian_data.git）。
+/* ---------------- GitHub 备份（4.23.0 起；4.24.0 改整库） ----------------
+ * 把整个知识库快照推到 GitHub 私有仓库（默认 git@github.com:xyblue135/obsidian_data.git）。
  * 不走 GitHub API、不存 token：插件只调本机 git（child_process.execFile），认证交给本机已配好的 SSH key。
  * 每次都是 `push --force origin HEAD:main` —— 需求方会频繁改，远端只当快照，不保留旧历史。
- * git 目录不放进白名单：`--git-dir=<库根>/.git-backup` + `--work-tree=<库根>/<白名单第一个>`，
- * 白名单里不会多 .git，也不会被 Obsidian 监听 / 被 RAG 索引。
+ * 4.24.0 起：.git 就在库根，work-tree = 整个库（白名单文章 + .obsidian 配置与插件一起备份）；
+ * 排除项写在库根 .gitignore（.trash/、00-rag/ 可重建的索引模型），add -A 自动跳过。
  * 推之前先扫大文件（≥ gitBackupBigFileMB，默认 5MB）弹窗列清单让用户确认（GitHub 单文件上限 100MB）。 */
 
 const GIT_BACKUP_DEFAULT_REPO = "git@github.com:xyblue135/obsidian_data.git";
-const GIT_BACKUP_GITDIR_NAME = ".git-backup";
+const GIT_BACKUP_GITDIR_NAME = ".git";
+/* 扫大文件时跳过的目录（和库根 .gitignore 的排除项一致：git 自家目录、回收站、可重建的 RAG 索引/模型） */
+const GIT_BACKUP_IGNORE_DIRS = [".git", ".git-backup", ".git-backup.old", ".trash", "00-rag", "node_modules"];
 const GIT_BACKUP_BIG_MB = 5;
 const GIT_BACKUP_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 const GIT_BACKUP_PUSH_TIMEOUT_MS = 15 * 60 * 1000;
 
+/* 整库备份的路径：gitDir = <库根>/.git，workTree = <库根>；whitelist 不再影响备份范围（留着参数只为兼容旧调用） */
 function gitBackupPaths(vaultRoot, whitelist) {
     const path = nodeRequire("path");
     const root = String(vaultRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
-    const wl = normalizeWhitelist(whitelist == null ? DEFAULT_WHITELIST : whitelist);
-    const first = wl[0] || "";
-    if (!path || !root || !first) return null;
+    if (!path || !root) return null;
     return {
         root,
-        rel: first,
-        workTree: path.join(root, first),
+        workTree: root,
         gitDir: path.join(root, GIT_BACKUP_GITDIR_NAME),
     };
 }
 
-/* 扫白名单目录里 ≥ minBytes 的文件，按大小降序（只读，不改任何文件） */
+/* 扫整库（跳过 .git / .trash / 00-rag 等）里 ≥ minBytes 的文件，按大小降序（只读，不改任何文件） */
 function scanBigFiles(root, minBytes) {
     const fs = nodeRequire("fs"), path = nodeRequire("path");
     const out = [];
@@ -7297,7 +7297,7 @@ function scanBigFiles(root, minBytes) {
         let ents = [];
         try { ents = fs.readdirSync(abs, { withFileTypes: true }); } catch (e) { return; }
         for (const e of ents) {
-            if (e.name === ".git" || e.name === GIT_BACKUP_GITDIR_NAME) continue;
+            if (GIT_BACKUP_IGNORE_DIRS.indexOf(e.name) >= 0) continue;
             const p = path.join(abs, e.name);
             if (e.isDirectory()) { walk(p); continue; }
             if (!e.isFile()) continue;
@@ -7372,18 +7372,24 @@ function gitBrief(r) {
 }
 
 /* 备份主流程（纯 Node 子进程，不依赖 Obsidian）。
- * opts: { vaultRoot, whitelist } 或 { workTree, gitDir }；repo / gitBin / message / run（测试注入）/ timeoutMs
+ * opts: { vaultRoot }（整库）或 { workTree, gitDir }；repo / gitBin / message / run（测试注入）/ timeoutMs
  * 返回 { ok, message, changed, pushed, changedCount, steps, workTree, gitDir } */
 async function gitBackupRun(opts) {
     const o = opts || {};
-    const fs = nodeRequire("fs");
+    const fs = nodeRequire("fs"), path = nodeRequire("path");
     const run = o.run || gitExec;
     const git = o.gitBin || "git";
-    const paths = (o.gitDir && o.workTree) ? { gitDir: o.gitDir, workTree: o.workTree } : gitBackupPaths(o.vaultRoot, o.whitelist);
+    const paths = (o.gitDir && o.workTree) ? { gitDir: o.gitDir, workTree: o.workTree } : gitBackupPaths(o.vaultRoot);
     const steps = [];
     const fail = (message) => ({ ok: false, message, changed: false, pushed: false, steps, workTree: paths && paths.workTree, gitDir: paths && paths.gitDir });
-    if (!paths) return { ok: false, message: "没有库根 / 白名单目录", changed: false, pushed: false, steps };
-    if (fs && !fs.existsSync(paths.workTree)) return { ok: false, message: "找不到白名单目录：" + paths.workTree, changed: false, pushed: false, steps };
+    if (!paths) return { ok: false, message: "没有库根目录", changed: false, pushed: false, steps };
+    if (fs && !fs.existsSync(paths.workTree)) return { ok: false, message: "找不到库目录：" + paths.workTree, changed: false, pushed: false, steps };
+    /* 防御：备份范围里若有嵌套 .git（比如公开插件仓还放在 .obsidian/plugins/.git），git add 只会记一条 gitlink，
+     * 插件文件本身进不了备份。4.24.0 起公开仓的 git-dir 外置到库外，这里发现就明确报错 */
+    if (fs && path) {
+        const nested = [".obsidian/plugins/.git"].filter((rel) => fs.existsSync(path.join(paths.workTree, rel)));
+        if (nested.length) return fail("备份目录里有嵌套 git 仓库（" + nested.join("、") + "）：请把它的 .git 挪到库外（外置 git-dir），否则其中的文件不会被备份");
+    }
     const repo = String(o.repo || GIT_BACKUP_DEFAULT_REPO).trim();
     if (!repo) return { ok: false, message: "备份仓库地址是空的", changed: false, pushed: false, steps };
     const gd = ["--git-dir=" + paths.gitDir, "--work-tree=" + paths.workTree];
@@ -7440,7 +7446,7 @@ async function gitBackupRun(opts) {
     /* 6) 有没有 HEAD；空库（没任何文件）就到这儿：没什么可推的 */
     const head = await run(git, gd.concat(["rev-parse", "--verify", "HEAD"]), { cwd: paths.workTree });
     if (!head || !head.ok) {
-        return { ok: true, changed: false, pushed: false, steps, workTree: paths.workTree, gitDir: paths.gitDir, message: "白名单目录是空的，没有可备份的文件" };
+        return { ok: true, changed: false, pushed: false, steps, workTree: paths.workTree, gitDir: paths.gitDir, message: "库是空的，没有可备份的文件" };
     }
 
     /* 7) 强制推送（每次都 force：远端只当快照） */
@@ -7536,13 +7542,14 @@ class FilesDiySettingTab extends obsidian_1.PluginSettingTab {
 
         containerEl.createEl("h4", { text: "GitHub 备份" });
         containerEl.createEl("p", { cls: "setting-item-description" }).setText(
-            "把白名单目录整个快照推到 GitHub 私有仓库。调本机 git + 你已配好的 SSH key，不存 token；" +
-            "每次都是强制推送覆盖远端 main（远端只当快照，不留旧历史）。git 数据放在库根 .git-backup（不在白名单里、不参与索引）。只有桌面端可用。"
+            "把整个知识库快照推到 GitHub 私有仓库（文章目录 + .obsidian 配置与插件；.trash / 00-rag 除外，见库根 .gitignore）。" +
+            "调本机 git + 你已配好的 SSH key，不存 token；" +
+            "每次都是强制推送覆盖远端 main（远端只当快照，不留旧历史）。.git 就在库根。只有桌面端可用。"
         );
 
         new obsidian_1.Setting(containerEl)
             .setName("立即备份到 GitHub")
-            .setDesc("把白名单目录推一次（首次要建 git 仓库并打全部对象，362MB 可能要几十秒）。推之前会扫 ≥ " +
+            .setDesc("把整个库推一次（首次要打全部对象，约 380MB 可能要 2 分钟）。推之前会扫 ≥ " +
                 (Number(this.plugin.settings.gitBackupBigFileMB) || GIT_BACKUP_BIG_MB) + " MB 的大文件并弹框列出来确认。")
             .addButton((b) => b.setButtonText("立即备份").setCta().onClick(() => {
                 this.plugin.gitBackupNow().catch((e) => new obsidian_1.Notice("GitHub 备份失败：" + ((e && e.message) || e)));
@@ -8609,10 +8616,10 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
             name: "RAG：建立 / 更新本地检索索引（ONNX，离线）",
             callback: () => { void this.ragRebuildFromCommand().catch((e) => console.warn("[files-diy] RAG 索引失败", e)); },
         });
-        /* GitHub 备份（4.23.0）：白名单目录快照 → GitHub 私有仓（本机 git + SSH，强制推送） */
+        /* GitHub 备份（4.23.0 起；4.24.0 改整库）：整个库快照 → GitHub 私有仓（本机 git + SSH，强制推送） */
         this.addCommand({
             id: "git-backup",
-            name: "备份到 GitHub（白名单目录强制推送到远程）",
+            name: "备份到 GitHub（整库快照强制推送到远程）",
             callback: () => { void this.gitBackupNow().catch((e) => console.warn("[files-diy] GitHub 备份失败", e)); },
         });
 
@@ -9679,21 +9686,22 @@ class FilesDiyPlugin extends obsidian_1.Plugin {
         return String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
     }
 
-    /* ---------------- GitHub 备份（4.23.0） ----------------
+    /* ---------------- GitHub 备份（4.23.0 起；4.24.0 改整库） ----------------
      * 手动触发（设置页按钮 / 命令面板）：扫大文件 → 有则弹确认框 → 调本机 git init/config/add/commit/push --force。
+     * 4.24.0 起备份整库（.git 在库根，work-tree = 整个库；排除项看库根 .gitignore）。
      * 每次强制推送覆盖远端 main；备份完把时间与结果写进 settings（data.json），设置页状态行同步更新。 */
     async gitBackupNow(opts) {
         const o = opts || {};
         if (this._gitBackupBusy) { new obsidian_1.Notice("正在备份到 GitHub，请稍等…"); return null; }
         const base = this.vaultBaseAbs();
-        const paths = gitBackupPaths(base, this.settings && this.settings.whitelist);
+        const paths = gitBackupPaths(base);
         if (!base || !paths) {
             new obsidian_1.Notice("拿不到库的绝对路径（只有桌面端能备份到 GitHub）");
             return null;
         }
         const fs = nodeRequire("fs");
         if (!fs || !fs.existsSync(paths.workTree)) {
-            new obsidian_1.Notice("找不到白名单目录：" + paths.workTree);
+            new obsidian_1.Notice("找不到库目录：" + paths.workTree);
             return null;
         }
         const bigMb = Number(this.settings && this.settings.gitBackupBigFileMB) || GIT_BACKUP_BIG_MB;
@@ -9812,6 +9820,7 @@ module.exports.FilesDiySettingTab = FilesDiySettingTab;
 /* GitHub 备份（4.23.0） */
 module.exports.GIT_BACKUP_DEFAULT_REPO = GIT_BACKUP_DEFAULT_REPO;
 module.exports.GIT_BACKUP_GITDIR_NAME = GIT_BACKUP_GITDIR_NAME;
+module.exports.GIT_BACKUP_IGNORE_DIRS = GIT_BACKUP_IGNORE_DIRS;
 module.exports.gitBackupPaths = gitBackupPaths;
 module.exports.scanBigFiles = scanBigFiles;
 module.exports.gitExec = gitExec;

@@ -5275,8 +5275,8 @@ function textOf(el) {
         }
     }
 
-    /* ---- 31. 4.23.0 GitHub 备份（白名单快照 → 私有仓，调本机 git，强制推送） ---- */
-    console.log("\n=== 31. GitHub 备份（4.23.0） ===");
+    /* ---- 31. 4.23.0 GitHub 备份（4.24.0 起整库：.git 在库根，文章 + .obsidian 插件配置一起备份） ---- */
+    console.log("\n=== 31. GitHub 备份（4.23.0 起，4.24.0 整库） ===");
     {
         const P = FilesDiyPlugin;
         const os = require("os"), path = require("path"), cp = require("child_process");
@@ -5287,13 +5287,18 @@ function textOf(el) {
                 P.DEFAULT_SETTINGS.gitBackupBigFileMB === 5 && P.DEFAULT_SETTINGS.gitBackupLastAt === 0,
                 JSON.stringify([P.DEFAULT_SETTINGS.gitBackupRepo, P.DEFAULT_SETTINGS.gitBackupBigFileMB]));
 
+            ok("4.24.0 常量：git 目录名是 .git（不再 .git-backup），大文件扫描跳过 .git/.trash/00-rag",
+                P.GIT_BACKUP_GITDIR_NAME === ".git" &&
+                [".git", ".git-backup", ".git-backup.old", ".trash", "00-rag", "node_modules"].every((d) => P.GIT_BACKUP_IGNORE_DIRS.indexOf(d) >= 0),
+                JSON.stringify([P.GIT_BACKUP_GITDIR_NAME, P.GIT_BACKUP_IGNORE_DIRS]));
+
             const gp = P.gitBackupPaths("D:/x/obsidian_data/", ["00-files-diy-files-diy-files-diy-files-diy"]);
-            ok("gitBackupPaths：work-tree=白名单第一个目录，git-dir=库根/.git-backup（白名单外）",
-                !!gp && gp.workTree === path.join("D:/x/obsidian_data", "00-files-diy-files-diy-files-diy-files-diy") &&
-                gp.gitDir === path.join("D:/x/obsidian_data", ".git-backup") && P.gitBackupPaths("", ["a"]) === null,
+            ok("gitBackupPaths：整库备份 —— work-tree=库根，git-dir=库根/.git（白名单不影响备份范围）；空库根返回 null",
+                !!gp && gp.workTree === "D:/x/obsidian_data" && gp.root === "D:/x/obsidian_data" &&
+                gp.gitDir === path.join("D:/x/obsidian_data", ".git") && P.gitBackupPaths("", ["a"]) === null,
                 JSON.stringify(gp));
 
-            /* scanBigFiles：阈值过滤 + 降序 + 相对路径斜杠 + 跳 .git */
+            /* scanBigFiles：阈值过滤 + 降序 + 相对路径斜杠 + 跳 .git / 00-rag / .trash */
             const scanRoot = path.join(tmp, "scan", "WL");
             fs.mkdirSync(path.join(scanRoot, "sub"), { recursive: true });
             fs.writeFileSync(path.join(scanRoot, "small.md"), "x".repeat(100));
@@ -5301,8 +5306,12 @@ function textOf(el) {
             fs.writeFileSync(path.join(scanRoot, "sub", "big.bin"), Buffer.alloc(9000));
             fs.mkdirSync(path.join(scanRoot, ".git"), { recursive: true });
             fs.writeFileSync(path.join(scanRoot, ".git", "huge.bin"), Buffer.alloc(50000));
+            fs.mkdirSync(path.join(scanRoot, "00-rag", "models"), { recursive: true });
+            fs.writeFileSync(path.join(scanRoot, "00-rag", "models", "m.onnx"), Buffer.alloc(40000));
+            fs.mkdirSync(path.join(scanRoot, ".trash"), { recursive: true });
+            fs.writeFileSync(path.join(scanRoot, ".trash", "old.bin"), Buffer.alloc(30000));
             const bigs = P.scanBigFiles(scanRoot, 1000);
-            ok("scanBigFiles：阈值过滤、按大小降序、相对路径用 /、跳过 .git",
+            ok("scanBigFiles：阈值过滤、按大小降序、相对路径用 /、跳过 .git / 00-rag / .trash",
                 bigs.length === 2 && bigs[0].rel === "sub/big.bin" && bigs[0].size === 9000 &&
                 bigs[1].rel === "mid.bin" && bigs[1].size === 3000, JSON.stringify(bigs));
 
@@ -5318,7 +5327,7 @@ function textOf(el) {
                 return Promise.resolve({ ok: true, stdout: "", stderr: "" });
             };
             const fr = await P.gitBackupRun({
-                workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"),
+                workTree: fkWt, gitDir: path.join(tmp, "fk", ".git"),
                 repo: "git@github.com:me/repo.git", run: fakeRun, message: "test msg",
             });
             ok("gitBackupRun（假 run）：init -b main → config remote.origin.url → add -A → commit → push --force origin HEAD:main；每条都带 --git-dir/--work-tree",
@@ -5339,7 +5348,7 @@ function textOf(el) {
                 if (a.indexOf("rev-parse --verify HEAD") >= 0) return Promise.resolve({ ok: true, stdout: "abc123\n", stderr: "" });
                 return Promise.resolve({ ok: true, stdout: "", stderr: "" });
             };
-            const fr2 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"), repo: "x", run: fakeClean });
+            const fr2 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git"), repo: "x", run: fakeClean });
             ok("gitBackupRun（无变更）：不 commit，但仍 push --force；文案「无变更」",
                 fr2.ok && fr2.changed === false && fr2.pushed === true && /无变更/.test(fr2.message) &&
                 !calls2.some((x) => x.indexOf("commit -m") >= 0) && calls2.some((x) => /push --force origin HEAD:main$/.test(x)),
@@ -5351,9 +5360,21 @@ function textOf(el) {
                 if (a.indexOf("rev-parse --verify HEAD") >= 0) return Promise.resolve({ ok: false, stdout: "", stderr: "fatal: Needed a single revision" });
                 return Promise.resolve({ ok: true, stdout: "", stderr: "" });
             };
-            const fr3 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git-backup"), repo: "x", run: fakeEmpty });
-            ok("gitBackupRun（空目录）：没有 HEAD 就不推，提示「白名单目录是空的」",
-                fr3.ok === true && fr3.pushed === false && /是空的/.test(fr3.message), fr3.message);
+            const fr3 = await P.gitBackupRun({ workTree: fkWt, gitDir: path.join(tmp, "fk", ".git"), repo: "x", run: fakeEmpty });
+            ok("gitBackupRun（空目录）：没有 HEAD 就不推，提示「库是空的」",
+                fr3.ok === true && fr3.pushed === false && /库是空的/.test(fr3.message), fr3.message);
+
+            /* 4.24.0 防御：备份范围里有嵌套 .git（.obsidian/plugins/.git）→ 直接报错，不再静默记成 gitlink */
+            const nestedVault = path.join(tmp, "nested", "vault");
+            fs.mkdirSync(path.join(nestedVault, ".obsidian", "plugins", ".git"), { recursive: true });
+            let nestedCalled = 0;
+            const frNested = await P.gitBackupRun({
+                vaultRoot: nestedVault, repo: "x",
+                run: () => { nestedCalled++; return Promise.resolve({ ok: true, stdout: "", stderr: "" }); },
+            });
+            ok("gitBackupRun：发现 .obsidian/plugins/.git 嵌套仓库 → ok=false，提示先外置 git-dir，一条 git 命令都不跑",
+                frNested.ok === false && /嵌套/.test(frNested.message) && /外置/.test(frNested.message) && nestedCalled === 0,
+                JSON.stringify({ msg: frNested.message, nestedCalled }));
 
             ok("gitBackupStatusText：没备份过 / 成功 / 失败三种文案",
                 P.gitBackupStatusText({ gitBackupLastAt: 0 }) === "还没备份过。" &&
@@ -5373,24 +5394,35 @@ function textOf(el) {
                 fs.mkdirSync(path.join(wt, "sub"), { recursive: true });
                 fs.writeFileSync(path.join(wt, "a.md"), "# A\n");
                 fs.writeFileSync(path.join(wt, "sub", "b.md"), "# B\n");
+                /* 整库备份要连带 .obsidian（插件源码 + data.json 配置），但跳过 .gitignore 的排除项（00-rag / .trash） */
+                fs.mkdirSync(path.join(rv, ".obsidian", "plugins", "00_test"), { recursive: true });
+                fs.writeFileSync(path.join(rv, ".obsidian", "plugins", "00_test", "main.js"), "// plugin\n");
+                fs.writeFileSync(path.join(rv, ".obsidian", "plugins", "00_test", "data.json"), "{\"apiKey\":\"k\"}\n");
+                fs.writeFileSync(path.join(rv, ".gitignore"), ".trash/\n00-rag/\n");
+                fs.mkdirSync(path.join(rv, "00-rag", "index"), { recursive: true });
+                fs.writeFileSync(path.join(rv, "00-rag", "index", "vectors.bin"), Buffer.alloc(64));
+                fs.mkdirSync(path.join(rv, ".trash"), { recursive: true });
+                fs.writeFileSync(path.join(rv, ".trash", "deleted.md"), "x\n");
                 const remote = path.join(tmp, "real", "remote.git").replace(/\\/g, "/");
                 cp.execFileSync("git", ["init", "--bare", "-q", remote]);
-                const gd = path.join(rv, ".git-backup");
+                const gd = path.join(rv, ".git");
                 const lsRemote = () => cp.execFileSync("git", ["--git-dir=" + remote, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" })
                     .trim().split(/\r?\n/).filter(Boolean).sort().join(",");
-                const r1 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
-                ok("真 git 端到端（首次）：init/config/add/commit/push --force 全过，远端 main 拿到 a.md + sub/b.md；.git-backup 在库根、白名单里没有 .git",
-                    r1.ok === true && r1.changed === true && r1.pushed === true && lsRemote() === "a.md,sub/b.md" &&
-                    fs.existsSync(path.join(rv, ".git-backup")) && !fs.existsSync(path.join(wt, ".git")),
+                const want1 = ".gitignore,.obsidian/plugins/00_test/data.json,.obsidian/plugins/00_test/main.js,WL/a.md,WL/sub/b.md";
+                const r1 = await P.gitBackupRun({ vaultRoot: rv, repo: remote });
+                ok("真 git 端到端（首次·整库）：.git 在库根，远端拿到 WL 文章 + .obsidian 插件与 data.json；00-rag / .trash 被忽略；WL 里没有 .git",
+                    r1.ok === true && r1.changed === true && r1.pushed === true && lsRemote() === want1 &&
+                    fs.existsSync(gd) && !fs.existsSync(path.join(wt, ".git")),
                     JSON.stringify({ ok: r1.ok, msg: r1.message, ls: lsRemote() }));
-                const r2 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                const r2 = await P.gitBackupRun({ vaultRoot: rv, repo: remote });
                 ok("真 git 端到端（无变更）：changed=false、仍 pushed、文案「无变更」",
                     r2.ok === true && r2.changed === false && r2.pushed === true && /无变更/.test(r2.message), r2.message);
                 fs.writeFileSync(path.join(wt, "c.md"), "# C\n");
-                const r3 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                const r3 = await P.gitBackupRun({ vaultRoot: rv, repo: remote });
                 const cnt3 = cp.execFileSync("git", ["--git-dir=" + gd, "rev-list", "--count", "HEAD"], { encoding: "utf8" }).trim();
-                ok("真 git 端到端（再改一次）：新 commit 再 force 推，远端出现 c.md，commit 数 2",
-                    r3.ok === true && r3.changed === true && r3.changedCount === 1 && cnt3 === "2" && lsRemote() === "a.md,c.md,sub/b.md",
+                const want3 = ".gitignore,.obsidian/plugins/00_test/data.json,.obsidian/plugins/00_test/main.js,WL/a.md,WL/c.md,WL/sub/b.md";
+                ok("真 git 端到端（再改一次）：新 commit 再 force 推，远端出现 WL/c.md，commit 数 2",
+                    r3.ok === true && r3.changed === true && r3.changedCount === 1 && cnt3 === "2" && lsRemote() === want3,
                     JSON.stringify({ msg: r3.message, cnt3, ls: lsRemote() }));
 
                 /* 强制覆盖：远端 main 被另一段无关历史改脏，再备份 → 被 --force 覆盖回本地快照 */
@@ -5404,9 +5436,9 @@ function textOf(el) {
                 cp.execFileSync("git", ["commit", "-q", "-m", "dirty"], { cwd: other });
                 cp.execFileSync("git", ["push", "--force", remote, "HEAD:main"], { cwd: other });
                 const dirtyLs = lsRemote();
-                const r4 = await P.gitBackupRun({ workTree: wt, gitDir: gd, repo: remote });
+                const r4 = await P.gitBackupRun({ vaultRoot: rv, repo: remote });
                 ok("真 git 端到端（强制覆盖）：远端 main 被无关历史改脏（zzz.md）后，再备份被 --force 覆盖回本地快照",
-                    dirtyLs === "zzz.md" && r4.ok === true && lsRemote() === "a.md,c.md,sub/b.md",
+                    dirtyLs === "zzz.md" && r4.ok === true && lsRemote() === want3,
                     JSON.stringify({ dirtyLs, msg: r4.message, ls: lsRemote() }));
 
                 /* 大文件确认框（真 DOM 替身） */
@@ -5446,11 +5478,13 @@ function textOf(el) {
                     ok("plugin.gitBackupNow：没有 vaultBasePath（测试替身 / 移动端）→ 返回 null 并 Notice 提示",
                         noBase === null && notes31.some((x) => /拿不到库的绝对路径/.test(x)), JSON.stringify(notes31));
 
-                    /* 插件层全流程（临时库根 + 白名单 WL + 本地 bare 当 remote） */
+                    /* 插件层全流程（临时库根带 WL 子目录 + 本地 bare 当 remote；4.24.0 起备份整个库根） */
                     const pv = path.join(tmp, "plg", "vault");
                     const pwt = path.join(pv, "WL");
                     fs.mkdirSync(pwt, { recursive: true });
                     fs.writeFileSync(path.join(pwt, "n.md"), "# N\n");
+                    fs.mkdirSync(path.join(pv, ".obsidian", "plugins", "00_test"), { recursive: true });
+                    fs.writeFileSync(path.join(pv, ".obsidian", "plugins", "00_test", "data.json"), "{\"apiKey\":\"k\"}\n");
                     const premote = path.join(tmp, "plg", "remote.git").replace(/\\/g, "/");
                     cp.execFileSync("git", ["init", "--bare", "-q", premote]);
                     const adapter = app.vault.adapter;
@@ -5462,12 +5496,15 @@ function textOf(el) {
                         plugin.settings.gitBackupRepo = premote;
                         plugin.settings.gitBackupBigFileMB = 5;
                         const pres = await plugin.gitBackupNow();
-                        ok("plugin.gitBackupNow：走通完整备份（真 git），settings 记下时间/成功/文案，Notice 报「GitHub 备份完成」",
+                        const pls1 = cp.execFileSync("git", ["--git-dir=" + premote, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" })
+                            .trim().split(/\r?\n/).filter(Boolean).sort().join(",");
+                        ok("plugin.gitBackupNow：走通完整备份（真 git），整库含 .obsidian 插件配置 + WL/n.md，settings 记下时间/成功/文案，Notice 报「GitHub 备份完成」",
                             !!pres && pres.ok === true && pres.changed === true &&
+                            pls1 === ".obsidian/plugins/00_test/data.json,WL/n.md" &&
                             plugin.settings.gitBackupLastAt > 0 && plugin.settings.gitBackupLastOk === true &&
                             /已强制推送/.test(plugin.settings.gitBackupLastMsg) &&
                             notes31.some((x) => /GitHub 备份完成/.test(x)),
-                            JSON.stringify({ ok: pres && pres.ok, msg: plugin.settings.gitBackupLastMsg, notes31 }));
+                            JSON.stringify({ ok: pres && pres.ok, msg: plugin.settings.gitBackupLastMsg, pls1, notes31 }));
 
                         /* 有 ≥ 阈值的大文件 → 先弹确认框；点取消不发请求、不记事（阈值调到 1MB，big.bin 2MB） */
                         plugin.settings.gitBackupBigFileMB = 1;
@@ -5482,8 +5519,8 @@ function textOf(el) {
                         const cancelB = mn.find((x) => x.tag === "button" && /取消/.test(x._text || ""));
                         if (cancelB) cancelB.dispatch("click");
                         const pcancel = await pPending;
-                        ok("plugin.gitBackupNow：白名单里有 ≥ 阈值的大文件（big.bin 2MB）→ 弹确认框列清单；点取消 → 返回 null、不更新上次备份时间",
-                            !!mm && /1 个大文件（≥ 1 MB）/.test(mtxt) && /big\.bin/.test(mtxt) && /2\.0 MB/.test(mtxt) &&
+                        ok("plugin.gitBackupNow：整库里扫到 ≥ 阈值的大文件（WL/big.bin 2MB）→ 弹确认框列清单；点取消 → 返回 null、不更新上次备份时间",
+                            !!mm && /1 个大文件（≥ 1 MB）/.test(mtxt) && /WL\/big\.bin/.test(mtxt) && /2\.0 MB/.test(mtxt) &&
                             !!cancelB && pcancel === null && plugin.settings.gitBackupLastAt === beforeAt,
                             JSON.stringify({ hasModal: !!mm, mtxt: mtxt.slice(0, 120), pcancel }));
 
@@ -5498,8 +5535,8 @@ function textOf(el) {
                         const pres2 = await pOk;
                         const pls = cp.execFileSync("git", ["--git-dir=" + premote, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" })
                             .trim().split(/\r?\n/).filter(Boolean).sort().join(",");
-                        ok("plugin.gitBackupNow：确认框点「继续推送」→ 真的带上 big.bin 推上去（含大文件、changed=true）",
-                            !!pres2 && pres2.ok === true && pres2.changed === true && pls === "big.bin,n.md",
+                        ok("plugin.gitBackupNow：确认框点「继续推送」→ 真的带上 WL/big.bin 推上去（含大文件、changed=true）",
+                            !!pres2 && pres2.ok === true && pres2.changed === true && pls === "WL/big.bin,WL/n.md,.obsidian/plugins/00_test/data.json".split(",").sort().join(","),
                             JSON.stringify({ ok: pres2 && pres2.ok, msg: pres2 && pres2.message, pls }));
                     } finally {
                         plugin.settings.whitelist = oldWl;
