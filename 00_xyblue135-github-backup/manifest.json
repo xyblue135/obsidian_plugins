@@ -1,0 +1,9 @@
+{
+  "id": "00_xyblue135-github-backup",
+  "name": "GitHub 备份",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "【xyblue135 开源插件】把整个 Obsidian 知识库快照强制推送到 GitHub 私有仓库（从 files-diy 4.25.0 拆出）。调本机 git + 已配好的 SSH key，不存 token；每次 push --force 覆盖远端 main；.git 就在库根（work-tree = 整个库，含 .obsidian 配置/插件与 00-rag，排除项看库根 .gitignore）；推送前扫 ≥ 5MB 的大文件弹框列清单确认（GitHub 单文件上限 100MB）；设置页显示上次备份时间/结果；发现 .obsidian/plugins/.git 这类嵌套仓库直接报错；仅桌面端可用。",
+  "author": "xyblue135",
+  "isDesktopOnly": true
+}

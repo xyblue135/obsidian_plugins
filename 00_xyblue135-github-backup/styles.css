@@ -1,0 +1,20 @@
+/* GitHub 备份（1.0.0，从 files-diy 4.25.0 拆出） */
+
+/* ---------------- 大文件确认框 ---------------- */
+.modal-content .qf-gitbackup-biglist {
+    margin: 6px 0 10px;
+    padding-left: 18px;
+    font-size: 12px;
+    line-height: 1.7;
+    font-family: var(--font-monospace);
+    color: var(--text-normal);
+    max-height: 220px;
+    overflow: auto;
+}
+
+.modal-content .qf-gitbackup-btns {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-top: 8px;
+}

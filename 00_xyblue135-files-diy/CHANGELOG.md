@@ -2,6 +2,14 @@
 
 本文件记录 xyblue135 · files-diy 的版本变更；README 只介绍插件用法。
 
+## 4.25.0（2026-12-30）GitHub 备份拆成独立插件 00_xyblue135-github-backup
+
+- **为什么**：用户要把「整库备份」和 files-diy 彻底分开，单独做一个 github_backup 插件（备份只依赖库根 + 本机 git + SSH，不依赖 files-diy 的索引/面板，拆分零耦合）。
+- **迁出内容**：`DEFAULT_SETTINGS` 的 `gitBackupRepo / gitBackupBigFileMB / gitBackupLastAt / gitBackupLastOk / gitBackupLastMsg`；常量 `GIT_BACKUP_*`；函数 `gitBackupPaths / scanBigFiles / gitExec / findGitBinary / gitBrief / gitBackupRun / gitBackupStatusText`；`GitBackupConfirmModal`；设置页「GitHub 备份」区块（含状态行与 `_gitBackupStatusEl`）；命令 `git-backup`；插件方法 `vaultBaseAbs / gitBackupNow / _doGitBackup / _finishGitBackup`；`.qf-gitbackup-*` 样式；测试第 31 节。
+- **去向**：新插件 `00_xyblue135-github-backup` 1.0.0（目录 `plugins/00_xyblue135-github-backup/`，`manifest.id = 00_xyblue135-github-backup`，`isDesktopOnly: true`），自带 `main.js` / `styles.css` / `data.json` / `README.md` / `CHANGELOG.md` / `test/run-tests.js`；已加进 `.obsidian/community-plugins.json`；data.json 沿用上次备份状态（2026-12-30 00:39:47 · 成功：已强制推送 2 个文件变更）。
+- **files-diy 现状**：不再含备份代码/设置/命令/样式；`data.json` 里的旧 `gitBackup*` 键已删（Obsidian 内存里若还留着旧值回写也无害，新插件只读自己的 data.json）。
+- **测试**：files-diy 删掉第 31 节后 **762 / 766**（原 783 / 787，减 21 条迁移测试，余 4 条旧基线失败）；新插件单独跑 **26 / 26**。
+- **文档**：files-diy README 的 GitHub 备份段改为「已拆成独立插件」；`plugins/README.md` 新增 `00_xyblue135-github-backup` 行、files-diy 行更新到 4.25.0；新插件 README / CHANGELOG 就位。
 ## 4.24.1（2026-12-30）00-rag 纳入整库备份（用户移除 .gitignore 黑名单）+ 公开仓路径改名
 
 - **为什么**：用户 2026-12-30 把库根 `.gitignore` 里的 `00-rag/` 删掉，让 RAG 模型与索引也跟着整库备份（63MB：22.9MB `model_quantized.onnx`、15.9MB `vectors.f32`、12.1MB `ort-wasm-simd-threaded.wasm`、7.8MB `chunks.json`）。插件 4.24.0 的 `GIT_BACKUP_IGNORE_DIRS` 还把 `00-rag` 写死在扫描跳过列表里 → 大文件确认框不会提示这 4 个文件，和实际推送范围不一致。
