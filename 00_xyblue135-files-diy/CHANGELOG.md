@@ -9,7 +9,8 @@
 - **嵌套仓库防御**：`gitBackupRun` 在 init 之前检查 `<workTree>/.obsidian/plugins/.git` 是否存在，存在就直接失败并提示「挪到库外（外置 git-dir）」，不再静默把插件记成 gitlink。
 - **文案/入口**：设置页「GitHub 备份」说明改成整库（文章目录 + .obsidian 配置与插件；.trash / 00-rag 除外，见库根 .gitignore；.git 就在库根）；命令名改「备份到 GitHub（整库快照强制推送到远程）」；空库提示改「库是空的，没有可备份的文件」；`gitBackupNow()` 改 `gitBackupPaths(base)`。
 - **测试**：第 31 节随改并新增 3 条（4.24.0 常量、`gitBackupPaths` 整库、嵌套 `.git` 防御）；真 git 端到端改成库根建 `.git`：远端拿到 `WL/a.md`、`.obsidian/plugins/00_test/main.js` 与 `data.json`，`00-rag/`、`.trash/` 被忽略；插件层断言同步。总 **780 / 787**（余 7 条旧基线）。
-- **实测迁移（2026-12-29）**：公开仓补提交 `42d8044`（files-diy 4.23.0 + docs-nav 0.5.7 + 清理已退役/已删插件目录）→ `git pub push`；`mv .obsidian/plugins/.git` 到 `grid_4/_gits/xyblue135-obsidian-plugins.git` 并写 `core.worktree` + 全局别名 `git pub`；库根 `git init -b main` + `.gitignore` → add 4273 文件 → commit `b0231a3` → `push --force`（116s）；旧 `.git-backup`（525MB）删除；新 `.git` 约 343MB（排除 00-rag 后整库 378MB）。内部文档 `docs/`、`AI-RAG改进清单.md` 进私有库、不进公开仓（公开 `.gitignore` 排除）；`data.json` 保留在私有库（仓库必须保持私有）。
+- **实测迁移（2026-12-29）**：公开仓补提交 `42d8044`（files-diy 4.23.0 + docs-nav 0.5.7 + 清理已退役/已删插件目录）→ `git pub push`；`mv .obsidian/plugins/.git` 到 `grid_4/_gits/xyblue135-obsidian-plugins.git` 并写 `core.worktree` + 全局别名 `git pub`；库根 `git init -b main` + `.gitignore` → add 4273 文件 → commit `b0231a3` → `push --force`（116s）；旧 `.git-backup`（525MB）删除；新 `.git` 约 343MB（排除 00-rag 后整库 378MB）。`data.json` 保留在私有库（仓库必须保持私有）。
+- **踩坑：嵌套 .gitignore 串台**：公开仓原来的 `.obsidian/plugins/.gitignore` 位于 vault 工作树内，私有库 `git add -A` 也会读它 → 第一版整库备份把 `data.json`（5 个）、`docs/`（2 篇）、`AI-RAG改进清单.md` 全挡在外面。解决：把这份规则搬进公开仓外置 git-dir 的 `info/exclude`（`_gits/xyblue135-obsidian-plugins.git/info/exclude`），公开仓工作树不再放 `.gitignore`（公开仓 commit `1fa37ff`）；私有库重跑后 25 个文件变更补齐（commit `d26ca9e`，远端 main 同步）。
 - **文档**：`README.md`、`plugins/README.md`、`manifest.json` 4.24.0；`plugins/.gitignore` 头部补外置 git-dir 说明。
 
 ## 4.23.0（2026-12-29）GitHub 备份：白名单目录快照强制推送到私有仓
