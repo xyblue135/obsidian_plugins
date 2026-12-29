@@ -5,30 +5,36 @@ xyblue135 的 Obsidian 插件合集（自研 14 个 + 打包的第三方 6 个�
 > **仓库根 = `<vault>/.obsidian/plugins/`**，也就是「要备份的东西本身」。
 > 克隆下来直接放进 vault 的 `.obsidian/plugins/` 即可，插件可以原样加载。
 >
-> 文章与附件在另一个**私有**仓库 `obsidian_data` 里维护，位于 vault 的 `my_blog/` 目录，
-> 二者各自独立成仓、互不干扰（vault 根、`.obsidian` 本身都不是 git 仓库）。
+> 文章与插件现在一起放在**私有**整库备份仓 `xyblue135/obsidian_data` 里（`.git` 在库根，
+> 2026-12-29 起文章目录 + `.obsidian` 配置与插件整库快照备份）；本公开仓只挑插件源码。
+> 本公开仓的 git-dir **外置**在库外（`grid_4/_gits/xyblue135-obsidian-plugins.git`），
+> 工作树共用 vault 里的 `.obsidian/plugins/` —— vault 里不再嵌套 `.git`，日常用全局别名
+> `git pub status / add -A / commit -m … / push origin main` 操作（即 `git --git-dir=<外置目录>`）。
+> **忽略规则随 git-dir 外置放在它的 `info/exclude` 里，本仓库工作树里没有 `.gitignore`**
+> （否则 vault 备份仓也会读到它，把 `data.json`、`docs/` 这些「公开不收录但私有要备份」的文件挡掉）。
 
 ## 目录结构
 
 ```
 <vault>/
 ├── .obsidian/
-│   ├── plugins/             # ← 本仓库（仓库根）
-│   │   ├── 00_xyblue135-*/  # 自研插件（14 个）
-│   │   ├── <第三方插件>/     # 打包进来的社区插件（6 个）
-│   │   ├── .gitignore
+│   ├── plugins/             # ← 本仓库工作树（公开仓 git-dir 在库外）
+│   │   ├── 00_xyblue135-*/  # 自研插件
+│   │   ├── <第三方插件>/     # 打包进来的社区插件
 │   │   └── README.md        # 就是本文件
-│   ├── snippets/            # 个人 CSS 片段，不进任何仓库
-│   ├── themes/              # 第三方主题，不进任何仓库
-│   └── *.json               # Obsidian 本体个人配置，不进任何仓库
-├── .trash/                  # Obsidian 废纸篓，不进任何仓库
-└── my_blog/                 # 另一个仓库（私有）：文章 + 附件
+│   ├── snippets/            # 个人 CSS 片段
+│   ├── themes/              # 第三方主题
+│   └── *.json               # Obsidian 本体个人配置
+├── .trash/                  # Obsidian 废纸篓（私有备份仓忽略）
+├── 00-rag/                  # RAG 索引与模型（可重建，私有备份仓忽略）
+├── 00-files-diy-.../         # 文章 + 附件（私有备份仓的主要备份内容）
+└── .git/                    # 私有整库备份仓 obsidian_data（work-tree = 整个 vault）
 ```
 
 > 仓库根为什么放在 `plugins` 而不是 `.obsidian`：后者还装着 Obsidian 本体的
 > 个人配置（`workspace.json`、`hotkeys.json`、`snippets/`、`themes/` …），
-> 那些既不叫插件、也不该公开。根下移之后，`git status` 的结果就是
-> 「哪些插件改过 / 哪个新插件还没入库」，不用再靠 `.gitignore` 一条条挡。
+> 那些既不叫插件、也不该公开。根下移之后，`git pub status` 的结果就是
+> 「哪些插件改过 / 哪个新插件还没入库」。
 
 ## 自研插件
 
@@ -126,7 +132,7 @@ xyindex verify           # 结构 / 一致性 / 死链 / 能否真 load()
 
 ## 注意
 
-- **插件的 `data.json` 不在本仓库**：自研插件的含明文 API Key，第三方插件的是个人界面配置，一并不入库。
+- **插件的 `data.json` 不在本仓库**：自研插件的含明文 API Key，第三方插件的是个人界面配置，一并不入库。忽略规则在公开仓外置 git-dir 的 `info/exclude`（`grid_4/_gits/xyblue135-obsidian-plugins.git/info/exclude`，2026-12-30 从原来的 `.gitignore` 搬过去）；从 GitHub 重新 clone 时那段规则不会跟着来，提交前自己确认 `git status` 里没有 `data.json`。
 - `index.json`、`reports/`、`node_modules/` 等运行时产物、`*.bak` 备份均不跟踪。
 - 克隆本仓库到 `<vault>/.obsidian/plugins` 后，插件能正常加载；需要凭证的照 `data.example.json` 抄一份填上（见下节）。
 - `docs-logo` 已于 2026-12-08 退役（状态在 files-diy 面板里可见），它的 `icons.json` / `whitelist.json` 从来不入库；`undone-workbench` 同批退役。两者的完整副本在 `D:\3共享\obsidian-plugins-retired-20261208`，需要时 `git checkout <commit> -- <path>` 也能拿回。
@@ -139,7 +145,7 @@ xyindex verify           # 结构 / 一致性 / 死链 / 能否真 load()
 | 文件 | 内容 | 是否入库 |
 |---|---|---|
 | `data.example.json` | 模板，凭证字段留空 | **入库**，供照抄 |
-| `data.json` | 真实配置，含明文 key | **永不入库**（已被 `.gitignore` 挡住） |
+| `data.json` | 真实配置，含明文 key | **永不入库**（已被外置 git-dir 的 `info/exclude` 挡住；私有备份仓 obsidian_data 会收） |
 
 第一次用某个插件（在本仓库根，也就是 `.obsidian/plugins` 下）：
 
