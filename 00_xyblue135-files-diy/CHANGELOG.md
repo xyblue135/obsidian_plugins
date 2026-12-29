@@ -9,7 +9,7 @@
 - **公开仓路径改名（2026-12-30）**：用户把 `grid_4/_gits` 改名为 `grid_4/obsidian_plugins`、远端改名 `xyblue135/obsidian_plugins`；git-dir 再简化为 `grid_4/obsidian_plugins/repo.git`（原来那层 `xyblue135-obsidian-plugins.git` 去掉了）。同步改了三处：① 目录改名；② 全局别名 `git config --global alias.pub '!git --git-dir="D:/0000/deskbox_control/grid_4/obsidian_plugins/repo.git"'`；③ git-dir 的 `remote.origin.url` = `git@github.com:xyblue135/obsidian_plugins.git`。**以后再手动搬这个目录，这三处要一起改**（`core.worktree` 指回 `.obsidian/plugins` 是绝对路径，不随 git-dir 挪动）。
 - **说明文件**：`grid_4/obsidian_plugins/README.txt` 写明这层只有 git 数据库（objects/refs/logs… 看着乱是正常的），插件真实文件在 `obsidian_data/.obsidian/plugins/`，以及 `git pub` 用法。
 - **测试**：第 31 节常量与 `scanBigFiles` 断言随改（00-rag 不再被跳过；实测库 ≥5MB 命中 6 个：33.1MB apk、22.9MB onnx、15.9MB vectors、12.1MB wasm、7.8MB chunks、6.0MB mp4）。
-- **实测备份**：整库快照含 `00-rag/`，`push --force` 到 `xyblue135/obsidian_data`（提交与耗时见当日工作日志）。
+- **实测备份**：整库快照含 `00-rag/`（13 个文件 / 63MB），`push --force` 到 `xyblue135/obsidian_data` → 提交 `9b17a49`，`已强制推送 23 个文件变更`，耗时 22.6 秒，远端 main 已同步；`.git` 从 343MB 涨到 382MB。大文件扫描命中 6 个：33.1MB apk、22.9MB onnx、15.9MB vectors、12.1MB wasm、7.8MB chunks、6.0MB mp4。
 
 ## 4.24.0（2026-12-29）GitHub 备份改整库：.git 落库根，文章 + .obsidian 插件与配置一起备份
 
